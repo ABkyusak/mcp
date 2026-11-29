@@ -350,10 +350,30 @@ public sealed class CreateOrUpdateInventoryCommand(ILogger<CreateOrUpdateInvento
             ResultType = ChooseWorkspaceResult,
             WorkspaceChoices = [.. choices.Select(w => new WorkspaceChoice(
                 w.Id,
-                DiscoveryServiceApi.WorkspaceDisplayName(w.Id),
+                ChoiceNames(choices)[w.Id],
                 w.CreationTime?.ToString("d MMM yyyy", CultureInfo.InvariantCulture),
                 w.IsCreatedBy(upn)))],
         };
+
+    /// <summary>
+    /// Returns a unique name per workspace. Workspaces created on the same day share a display name,
+    /// so later ones are numbered in creation order: 'Inventory 29 Nov', 'Inventory 29 Nov #2'.
+    /// </summary>
+    internal static Dictionary<string, string> ChoiceNames(IReadOnlyList<DiscoveryServiceApi.WorkspaceInfo> choices)
+    {
+        var names = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var group in choices.GroupBy(w => DiscoveryServiceApi.WorkspaceDisplayName(w.Id), StringComparer.Ordinal))
+        {
+            int n = 0;
+            foreach (var w in group.OrderBy(w => w.CreationTime ?? DateTimeOffset.MinValue).ThenBy(w => w.Id, StringComparer.Ordinal))
+            {
+                n++;
+                names[w.Id] = n == 1 ? group.Key : $"{group.Key} #{n}";
+            }
+        }
+
+        return names;
+    }
 
     internal static string ChooseInstructions(bool othersOnly) =>
         "Nothing has started yet. " +

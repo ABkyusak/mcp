@@ -63,7 +63,7 @@ internal static partial class DiscoveryServiceApi
     internal static string NewWorkspaceId(DateTimeOffset now) =>
         $"inventory-{now.Day}{s_months[now.Month - 1]}-{Guid.NewGuid().ToString("N")[..3]}";
 
-    /// <summary>Returns the name shown to users: 'Inventory 29 Nov (a3f)' for a generated ID, otherwise the ID itself.</summary>
+    /// <summary>Returns the name shown to users: 'Inventory 29 Nov' for a generated ID, otherwise the ID itself.</summary>
     internal static string WorkspaceDisplayName(string workspaceId)
     {
         Match match = GeneratedWorkspaceIdRegex().Match(workspaceId.ToLowerInvariant());
@@ -73,7 +73,7 @@ internal static partial class DiscoveryServiceApi
         }
 
         string month = match.Groups[2].Value;
-        return $"Inventory {match.Groups[1].Value} {char.ToUpperInvariant(month[0])}{month[1..]} ({match.Groups[3].Value})";
+        return $"Inventory {match.Groups[1].Value} {char.ToUpperInvariant(month[0])}{month[1..]}";
     }
 
     internal static string WorkspacesUrl(string baseUrl) =>
