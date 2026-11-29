@@ -407,7 +407,7 @@ public sealed class CreateOrUpdateInventoryCommand(ILogger<CreateOrUpdateInvento
     internal static string WorkspaceNote(string name, bool created, bool reusedDefault, bool shared) =>
         " After that line, also write this line: '" +
         (created ? $"It's in a new workspace, {name}, which people in your organization can see."
-            : reusedDefault ? $"Using your workspace {name}; say \"new workspace\" to start fresh."
+            : reusedDefault ? $"Saving this to your current workspace ({name}). Ask me to start a new workspace."
             : shared ? $"Updating the shared workspace {name}."
             : $"Using workspace {name}.") +
         "'";
