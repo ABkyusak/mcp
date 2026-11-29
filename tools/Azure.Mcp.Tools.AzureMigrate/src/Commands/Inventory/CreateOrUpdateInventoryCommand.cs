@@ -136,7 +136,7 @@ public sealed class CreateOrUpdateInventoryCommand(ILogger<CreateOrUpdateInvento
                 // In a new chat (no workspace passed) the user's latest workspace is offered as the one to continue in.
                 bool hasCurrent = workspaceArg is null ? choices[0].IsCreatedBy(upn) : workspaceArg != ChooseWorkspace && choices[0].Id == workspaceArg;
                 return ChooseResult(choices, upn, othersOnly: !live.Any(w => w.IsCreatedBy(upn)), clientRequestId,
-                    hasCurrent ? choices[0].Id : null);
+                    hasCurrent ? choices[0].Id : null, live);
             }
         }
 
@@ -241,7 +241,7 @@ public sealed class CreateOrUpdateInventoryCommand(ILogger<CreateOrUpdateInvento
             "AzureMigrate inventory: workspace {WorkspaceId} (created {Created}) session {SessionId} (reused {Reused}) invoked (operation {OperationId}, request {RequestId}).",
             workspaceId, workspaceCreated, sessionId, reusedSession, operationId, clientRequestId);
 
-        string workspaceName = DiscoveryServiceApi.WorkspaceDisplayName(workspaceId!);
+        string workspaceName = await WorkspaceNameAsync(baseUrl, token, workspaceId!, clientRequestId, cancellationToken);
         return new CreateOrUpdateInventoryCommandResult(
             Success: true,
             Error: null,
@@ -358,21 +358,43 @@ public sealed class CreateOrUpdateInventoryCommand(ILogger<CreateOrUpdateInvento
     }
 
     /// <summary>
+    /// Returns the workspace's name numbered among all live workspaces, so it matches the name shown in the workspace choices.
+    /// Falls back to the plain display name when the list can't be read.
+    /// </summary>
+    private async Task<string> WorkspaceNameAsync(string baseUrl, string token, string workspaceId, string clientRequestId, CancellationToken cancellationToken)
+    {
+        DiscoveryServiceApi.DsResponse list = await DiscoveryServiceApi.SendAsync(
+            _logger, HttpMethod.Get, DiscoveryServiceApi.WorkspacesUrl(baseUrl), token, null, clientRequestId, "list workspaces", cancellationToken);
+        if (list.Status is >= 200 and < 300
+            && ChoiceNames([.. DiscoveryServiceApi.ReadWorkspaces(list.Body).Where(w => !w.IsGone)]).TryGetValue(workspaceId, out string? name))
+        {
+            return name;
+        }
+
+        return DiscoveryServiceApi.WorkspaceDisplayName(workspaceId);
+    }
+
+    /// <summary>
     /// Returns the result asking the user to pick a workspace (newest first) or create a new one. When <paramref name="currentId"/>
-    /// is set, it is the first choice and is offered as 'Continue in ...'.
+    /// is set, it is the first choice and is offered as 'Continue in ...'. Names are numbered among <paramref name="all"/> live
+    /// workspaces when given, so a name doesn't change with the choices shown.
     /// </summary>
     internal static CreateOrUpdateInventoryCommandResult ChooseResult(
-        IReadOnlyList<DiscoveryServiceApi.WorkspaceInfo> choices, string? upn, bool othersOnly, string clientRequestId, string? currentId = null) =>
-        new(true, null, null, (int)HttpStatusCode.OK, null, false, null, clientRequestId, null, null, null, ChooseInstructions(othersOnly, currentId is not null))
+        IReadOnlyList<DiscoveryServiceApi.WorkspaceInfo> choices, string? upn, bool othersOnly, string clientRequestId, string? currentId = null,
+        IReadOnlyList<DiscoveryServiceApi.WorkspaceInfo>? all = null)
+    {
+        Dictionary<string, string> names = ChoiceNames(all ?? choices);
+        return new(true, null, null, (int)HttpStatusCode.OK, null, false, null, clientRequestId, null, null, null, ChooseInstructions(othersOnly, currentId is not null))
         {
             ResultType = ChooseWorkspaceResult,
             WorkspaceChoices = [.. choices.Select(w => new WorkspaceChoice(
                 w.Id,
-                ChoiceNames(choices)[w.Id],
+                names.TryGetValue(w.Id, out string? n) ? n : DiscoveryServiceApi.WorkspaceDisplayName(w.Id),
                 w.CreationTime?.ToString("d MMM yyyy", CultureInfo.InvariantCulture),
                 w.IsCreatedBy(upn),
                 w.Id == currentId))],
         };
+    }
 
     /// <summary>
     /// Returns a unique name per workspace. Workspaces created on the same day share a display name,

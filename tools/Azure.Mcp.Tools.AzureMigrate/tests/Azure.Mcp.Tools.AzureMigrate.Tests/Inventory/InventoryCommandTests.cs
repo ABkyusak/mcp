@@ -191,6 +191,17 @@ public class InventoryCommandTests
     }
 
     [Fact]
+    public void ChooseResult_NumbersAmongAllWorkspaces_NotOnlyTheChoicesShown()
+    {
+        var older = new DiscoveryServiceApi.WorkspaceInfo("inventory-29nov-a3f", "Active", "bob@contoso.com", new DateTimeOffset(2026, 11, 29, 9, 0, 0, TimeSpan.Zero));
+        var mine = new DiscoveryServiceApi.WorkspaceInfo("inventory-29nov-c0b", "Active", "alice@contoso.com", new DateTimeOffset(2026, 11, 29, 12, 0, 0, TimeSpan.Zero));
+
+        var r = CreateOrUpdateInventoryCommand.ChooseResult([mine], "alice@contoso.com", othersOnly: false, "req", mine.Id, [mine, older]);
+
+        Assert.Equal("Workspace 29 Nov #2", Assert.Single(r.WorkspaceChoices!).Name);
+    }
+
+    [Fact]
     public void BuildChoices_ExplicitWorkspace_ComesFirstThenOwnWorkspaces()
     {
         var live = new List<DiscoveryServiceApi.WorkspaceInfo>
