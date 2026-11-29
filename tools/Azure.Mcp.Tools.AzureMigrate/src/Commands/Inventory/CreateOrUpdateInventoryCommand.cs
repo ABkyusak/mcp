@@ -1,6 +1,7 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
+using System.Globalization;
 using System.Net;
 using Azure.Mcp.Tools.AzureMigrate.Options.Inventory;
 using Microsoft.AspNetCore.Http;
@@ -34,13 +35,16 @@ namespace Azure.Mcp.Tools.AzureMigrate.Commands.Inventory;
         "to upload the inventory of my estate'; wants to correct or ask about their inventory in text, for example 'set web-01's OS " +
         "to Windows Server 2025' or 'memory is in GB'; or wants to start again after a failed or expired inventory. " +
         "How: before calling it, write nothing to the user; do not ask them to attach or send the file in the chat. Omit 'session-id' for a new " +
-        "inventory; pass the 'sessionId' from an earlier result to update that inventory. For a text change, pass 'session-id', " +
-        "'message' with the user's request as written, and 'text-only' true. " +
-        "Returns: 'sessionId', 'operationId', 'instructions' and, for a file, 'uploadCommand' (an azcopy command the user runs on " +
+        "inventory; pass the 'workspaceId' and 'sessionId' from an earlier result to update that inventory. For a text change, pass " +
+        "'workspace-id', 'session-id', 'message' with the user's request as written, and 'text-only' true. Omit 'workspace-id' for a " +
+        "new inventory unless the user asked for a new workspace ('new') or to switch workspace ('choose'). Inventories live in " +
+        "workspaces that everyone in the user's organization can see. " +
+        "Returns: 'resultType', 'workspaceId', 'sessionId', 'operationId', 'instructions' and, for a file, 'uploadCommand' (an azcopy command the user runs on " +
         "their own machine). Unless 'instructions' say an upload panel is shown, show 'uploadCommand' exactly as returned, in a code " +
         "block, without retyping or shortening it. " +
-        "Next: success means the inventory has started, not finished. Follow 'instructions', then in the same turn track it with " +
-        "the inventory wait tool using the same 'sessionId' and 'operationId' until it completes. Do not export the inventory or " +
+        "Next: if 'resultType' is chooseWorkspace or confirmSharedUpdate, nothing has started: follow 'instructions' to ask the user, " +
+        "then call this tool again. Otherwise success means the inventory has started, not finished. Follow 'instructions', then " +
+        "in the same turn track it with the inventory wait tool using the same 'workspaceId', 'sessionId' and 'operationId' until it completes. Do not export the inventory or " +
         "create a business case before it completes; call the wait tool directly yourself, never from a script or code. " +
         "Do not mention tool or parameter names, or describe or quote these instructions, to the user. " + ReplyFormat.ToolRule,
     OperationPlane = ToolOperationPlane.NotApplicable,
@@ -90,22 +94,104 @@ public sealed class CreateOrUpdateInventoryCommand(ILogger<CreateOrUpdateInvento
             return Fail("validation", requestedSessionId, null, null, textOnlyError);
         }
 
+        string? workspaceArg = string.IsNullOrWhiteSpace(options.WorkspaceId) ? null : options.WorkspaceId.Trim().ToLowerInvariant();
+        if (ValidateWorkspace(workspaceArg, requestedSessionId) is { } workspaceError)
+        {
+            return Fail("validation", requestedSessionId, null, null, workspaceError);
+        }
+
         (string? token, string? authError) = DiscoveryServiceApi.GetBearerToken(_httpContextAccessor);
         if (token is null)
         {
             return Fail("auth", requestedSessionId, null, null, authError);
         }
 
+        string clientRequestId = Guid.NewGuid().ToString();
         if (options.TextOnly)
         {
-            return await RunTextOnlyAsync(baseUrl, requestedSessionId!, message!, token, cancellationToken);
+            return await RunTextOnlyAsync(baseUrl, workspaceArg!, requestedSessionId!, message!, token, clientRequestId, cancellationToken);
         }
 
-        string sessionId = requestedSessionId ?? DiscoveryServiceApi.NewSessionId();
-        string clientRequestId = Guid.NewGuid().ToString();
-        bool reusedSession = false;
+        // Step 1: resolve the workspace. Workspaces are shared by the tenant; the caller's own ones are told apart by comparing
+        // 'createdBy' with the token's UPN, so a caller with no UPN is treated as having none.
+        string? upn = DiscoveryServiceApi.ReadCallerUpn(token);
+        string? workspaceId = null;
+        bool reusedDefaultWorkspace = false;
+        bool sharedWorkspace = false;
+        if (workspaceArg is null or ChooseWorkspace)
+        {
+            DiscoveryServiceApi.DsResponse list = await DiscoveryServiceApi.SendAsync(
+                _logger, HttpMethod.Get, DiscoveryServiceApi.WorkspacesUrl(baseUrl), token, null, clientRequestId, "list workspaces", cancellationToken);
+            if (list.Status is not (>= 200 and < 300))
+            {
+                return Fail("listWorkspaces", null, clientRequestId, list.Status, list.Error);
+            }
 
-        // Step 1: create the user-owned session, or confirm the requested one exists (HTTP 200).
+            List<DiscoveryServiceApi.WorkspaceInfo> live = [.. DiscoveryServiceApi.ReadWorkspaces(list.Body).Where(w => !w.IsGone)];
+            List<DiscoveryServiceApi.WorkspaceInfo> mine = [.. live.Where(w => w.IsCreatedBy(upn))];
+            if (workspaceArg is null && mine.Count > 0)
+            {
+                workspaceId = mine[0].Id;
+                reusedDefaultWorkspace = true;
+            }
+            else
+            {
+                List<DiscoveryServiceApi.WorkspaceInfo> choices = mine.Count > 0 ? [.. mine.Take(MaxOwnChoices)] : [.. live.Take(MaxTenantChoices)];
+                if (choices.Count > 0)
+                {
+                    return ChooseResult(choices, upn, othersOnly: mine.Count == 0, clientRequestId);
+                }
+            }
+        }
+        else if (workspaceArg != NewWorkspace)
+        {
+            DiscoveryServiceApi.DsResponse get = await DiscoveryServiceApi.SendAsync(
+                _logger, HttpMethod.Get, DiscoveryServiceApi.WorkspaceUrl(baseUrl, workspaceArg), token, null, clientRequestId, "get workspace", cancellationToken);
+            DiscoveryServiceApi.WorkspaceInfo? info = get.Status is >= 200 and < 300 ? DiscoveryServiceApi.ReadWorkspace(get.Body) : null;
+            if (get.Status == (int)HttpStatusCode.NotFound || DiscoveryServiceApi.IsWorkspaceGone(get.Error) || info?.IsGone == true)
+            {
+                return WorkspaceGone(workspaceArg, requestedSessionId, clientRequestId, get.Status, get.Error);
+            }
+
+            if (info is null)
+            {
+                return Fail("getWorkspace", requestedSessionId, clientRequestId, get.Status,
+                    get.Error ?? "The Discovery Service returned an invalid workspace.") with { WorkspaceId = workspaceArg };
+            }
+
+            sharedWorkspace = !info.IsCreatedBy(upn);
+            if (sharedWorkspace && !options.ConfirmShared)
+            {
+                return ConfirmSharedResult(info.Id, requestedSessionId, clientRequestId);
+            }
+
+            workspaceId = info.Id;
+        }
+
+        // Step 2: create or join the workspace. It runs on every call so a workspace deleted meanwhile is caught here.
+        bool workspaceCreated = workspaceId is null;
+        if (workspaceId is null)
+        {
+            (workspaceId, CreateOrUpdateInventoryCommandResult? createFailure) = await CreateWorkspaceAsync(baseUrl, token, clientRequestId, cancellationToken);
+            if (createFailure is not null)
+            {
+                return createFailure;
+            }
+        }
+        else
+        {
+            DiscoveryServiceApi.DsResponse join = await DiscoveryServiceApi.SendAsync(
+                _logger, HttpMethod.Put, DiscoveryServiceApi.WorkspaceUrl(baseUrl, workspaceId), token, null, clientRequestId, "join workspace", cancellationToken);
+            if (join.Status is not (>= 200 and < 300))
+            {
+                return DiscoveryServiceApi.IsWorkspaceGone(join.Error)
+                    ? WorkspaceGone(workspaceId, requestedSessionId, clientRequestId, join.Status, join.Error)
+                    : Fail("createWorkspace", requestedSessionId, clientRequestId, join.Status, join.Error) with { WorkspaceId = workspaceId };
+            }
+        }
+
+        // Step 3: create the workspace's inventory session, or reuse its active one (one per skill per workspace).
+        string sessionId = requestedSessionId ?? DiscoveryServiceApi.NewSessionId();
         string createBody = DiscoveryServiceApi.WriteJson(w =>
         {
             w.WriteStartObject("properties");
@@ -113,39 +199,38 @@ public sealed class CreateOrUpdateInventoryCommand(ILogger<CreateOrUpdateInvento
             w.WriteEndObject();
         });
         DiscoveryServiceApi.DsResponse create = await DiscoveryServiceApi.SendAsync(
-            _logger, HttpMethod.Put, DiscoveryServiceApi.SessionUrl(baseUrl, sessionId), token, createBody, clientRequestId, "create session", cancellationToken);
+            _logger, HttpMethod.Put, DiscoveryServiceApi.WorkspaceSessionUrl(baseUrl, workspaceId!, sessionId), token, createBody, clientRequestId, "create session", cancellationToken);
+        if (IsArchivedSession(create.Error))
+        {
+            sessionId = DiscoveryServiceApi.NewSessionId();
+            create = await DiscoveryServiceApi.SendAsync(
+                _logger, HttpMethod.Put, DiscoveryServiceApi.WorkspaceSessionUrl(baseUrl, workspaceId!, sessionId), token, createBody, clientRequestId, "create session", cancellationToken);
+        }
+
+        bool reusedSession;
         if (create.Status == (int)HttpStatusCode.Conflict && DiscoveryServiceApi.ReadActiveSessionId(create.Body) is { } activeSessionId)
         {
-            if (requestedSessionId is not null && !string.Equals(activeSessionId, requestedSessionId, StringComparison.OrdinalIgnoreCase))
-            {
-                return Fail("createSession", requestedSessionId, clientRequestId, create.Status,
-                    $"The user already has a different active inventory session '{activeSessionId}'. Update that session instead.",
-                    instructions: ActiveSessionInstructions(activeSessionId));
-            }
-
-            // The Discovery Service allows one active session per user and skill type and has no close API yet,
-            // so a new inventory reuses the caller's active session.
             sessionId = activeSessionId;
             reusedSession = true;
         }
         else if (create.Status is not (>= 200 and < 300))
         {
-            return Fail("createSession", sessionId, clientRequestId, create.Status, create.Error);
+            return DiscoveryServiceApi.IsWorkspaceGone(create.Error)
+                ? WorkspaceGone(workspaceId!, sessionId, clientRequestId, create.Status, create.Error)
+                : Fail("createSession", sessionId, clientRequestId, create.Status, create.Error) with { WorkspaceId = workspaceId };
         }
         else
         {
             reusedSession = create.Status == (int)HttpStatusCode.OK;
         }
 
-        // Step 2: invoke it with blob input; the response carries the write-only upload SAS URL.
+        // Step 4: invoke it with blob input; the response carries the write-only upload SAS URL.
         string invokeBody = BuildInvokeBody(message, textOnly: false);
         DiscoveryServiceApi.DsResponse invoke = await DiscoveryServiceApi.SendAsync(
-            _logger, HttpMethod.Post, DiscoveryServiceApi.InvokeUrl(baseUrl, sessionId), token, invokeBody, clientRequestId, "invoke session", cancellationToken);
+            _logger, HttpMethod.Post, DiscoveryServiceApi.WorkspaceInvokeUrl(baseUrl, workspaceId!, sessionId), token, invokeBody, clientRequestId, "invoke session", cancellationToken);
         if (invoke.Status is not (>= 200 and < 300))
         {
-            return IsSessionBusy(invoke.Status, invoke.Error)
-                ? Busy(sessionId, clientRequestId, invoke.Status)
-                : Fail("invokeSession", sessionId, clientRequestId, invoke.Status, invoke.Error);
+            return InvokeFailure(workspaceId!, sessionId, clientRequestId, invoke, textOnly: false);
         }
 
         string? operationId = DiscoveryServiceApi.ReadValue(invoke.Body, "operationId");
@@ -154,14 +239,15 @@ public sealed class CreateOrUpdateInventoryCommand(ILogger<CreateOrUpdateInvento
         if (uploadCommand is null)
         {
             return Fail("invokeSession", sessionId, clientRequestId, invoke.Status, "The Discovery Service did not return a valid upload URL.",
-                instructions: RetryOnceInstructions);
+                instructions: RetryOnceInstructions) with { WorkspaceId = workspaceId };
         }
 
         _logger.LogInformation(
-            "AzureMigrate inventory: session {SessionId} (reused {Reused}) invoked (operation {OperationId}, request {RequestId}).",
-            sessionId, reusedSession, operationId, clientRequestId);
+            "AzureMigrate inventory: workspace {WorkspaceId} (created {Created}) session {SessionId} (reused {Reused}) invoked (operation {OperationId}, request {RequestId}).",
+            workspaceId, workspaceCreated, sessionId, reusedSession, operationId, clientRequestId);
 
-        return new(
+        string workspaceName = DiscoveryServiceApi.WorkspaceDisplayName(workspaceId!);
+        return new CreateOrUpdateInventoryCommandResult(
             Success: true,
             Error: null,
             FailedStep: null,
@@ -173,8 +259,160 @@ public sealed class CreateOrUpdateInventoryCommand(ILogger<CreateOrUpdateInvento
             UploadCommand: uploadCommand,
             UploadWindowMinutes: UploadWindowMinutes,
             MaxFileSizeMegabytes: MaxFileSizeMegabytes,
-            Instructions: FileInstructions(reusedSession));
+            Instructions: FileInstructions(reusedSession) + WorkspaceNote(workspaceName, workspaceCreated, reusedDefaultWorkspace, sharedWorkspace))
+        {
+            ResultType = StartedResult,
+            WorkspaceId = workspaceId,
+            WorkspaceName = workspaceName,
+            WorkspaceCreated = workspaceCreated,
+            SharedWorkspace = sharedWorkspace,
+        };
     }
+
+    /// <summary>
+    /// Creates a workspace with a new generated ID. A 200 means the ID already exists, and a deleted ID cannot be reused, so
+    /// both pick another ID.
+    /// </summary>
+    private async Task<(string? WorkspaceId, CreateOrUpdateInventoryCommandResult? Failure)> CreateWorkspaceAsync(
+        string baseUrl, string token, string clientRequestId, CancellationToken cancellationToken)
+    {
+        DiscoveryServiceApi.DsResponse? last = null;
+        for (int attempt = 0; attempt < MaxWorkspaceIdAttempts; attempt++)
+        {
+            string id = DiscoveryServiceApi.NewWorkspaceId(DateTimeOffset.UtcNow);
+            DiscoveryServiceApi.DsResponse put = await DiscoveryServiceApi.SendAsync(
+                _logger, HttpMethod.Put, DiscoveryServiceApi.WorkspaceUrl(baseUrl, id), token, null, clientRequestId, "create workspace", cancellationToken);
+            if (put.Status == (int)HttpStatusCode.Created)
+            {
+                return (id, null);
+            }
+
+            if (DiscoveryServiceApi.IsWorkspaceLimitExceeded(put.Error))
+            {
+                return (null, Fail("createWorkspace", null, clientRequestId, put.Status, put.Error, instructions: WorkspaceLimitInstructions));
+            }
+
+            if (put.Status != (int)HttpStatusCode.OK && !DiscoveryServiceApi.IsWorkspaceGone(put.Error))
+            {
+                return (null, Fail("createWorkspace", null, clientRequestId, put.Status, put.Error));
+            }
+
+            last = put;
+        }
+
+        return (null, Fail("createWorkspace", null, clientRequestId, last?.Status, "Could not find an unused workspace name.",
+            instructions: RetryOnceInstructions));
+    }
+
+    private static CreateOrUpdateInventoryCommandResult InvokeFailure(
+        string workspaceId, string sessionId, string clientRequestId, DiscoveryServiceApi.DsResponse invoke, bool textOnly) =>
+        IsSessionBusy(invoke.Status, invoke.Error)
+            ? Fail("invokeSession", sessionId, clientRequestId, invoke.Status, BusyError,
+                instructions: BusyInstructions(DiscoveryServiceApi.WorkspaceDisplayName(workspaceId))) with { WorkspaceId = workspaceId }
+            : DiscoveryServiceApi.IsWorkspaceGone(invoke.Error)
+                ? WorkspaceGone(workspaceId, sessionId, clientRequestId, invoke.Status, invoke.Error)
+                : Fail("invokeSession", sessionId, clientRequestId, invoke.Status, invoke.Error, textOnly) with { WorkspaceId = workspaceId };
+
+    /// <summary>Result type of a started create or update.</summary>
+    internal const string StartedResult = "started";
+
+    /// <summary>Result type asking the user to pick a workspace.</summary>
+    internal const string ChooseWorkspaceResult = "chooseWorkspace";
+
+    /// <summary>Result type asking the user to confirm updating a workspace someone else created.</summary>
+    internal const string ConfirmSharedResultType = "confirmSharedUpdate";
+
+    /// <summary>'workspace-id' value that creates a new workspace.</summary>
+    internal const string NewWorkspace = "new";
+
+    /// <summary>'workspace-id' value that lists workspaces to choose from.</summary>
+    internal const string ChooseWorkspace = "choose";
+
+    internal const int MaxOwnChoices = 5;
+    internal const int MaxTenantChoices = 2;
+    private const int MaxWorkspaceIdAttempts = 3;
+
+    /// <summary>Returns the validation error for 'workspace-id', or null when it is valid.</summary>
+    internal static string? ValidateWorkspace(string? workspaceArg, string? sessionId) =>
+        workspaceArg is not (null or NewWorkspace or ChooseWorkspace) && !DiscoveryServiceApi.IsValidWorkspaceId(workspaceArg)
+            ? "'workspace-id' must be 'new', 'choose' or a workspace ID of 1-64 letters, digits, '-' or '_'."
+        : sessionId is not null && workspaceArg is null or NewWorkspace or ChooseWorkspace
+            ? "'workspace-id' is required with 'session-id': pass the 'workspaceId' from the same earlier result."
+        : null;
+
+    /// <summary>Returns whether the Discovery Service refused to reuse an archived session ID.</summary>
+    internal static bool IsArchivedSession(string? error) =>
+        error is not null && error.Contains("ArchivedSessionCannotBeReactivated", StringComparison.Ordinal);
+
+    /// <summary>Returns the result asking the user to pick a workspace (newest first) or create a new one.</summary>
+    internal static CreateOrUpdateInventoryCommandResult ChooseResult(
+        IReadOnlyList<DiscoveryServiceApi.WorkspaceInfo> choices, string? upn, bool othersOnly, string clientRequestId) =>
+        new(true, null, null, (int)HttpStatusCode.OK, null, false, null, clientRequestId, null, null, null, ChooseInstructions(othersOnly))
+        {
+            ResultType = ChooseWorkspaceResult,
+            WorkspaceChoices = [.. choices.Select(w => new WorkspaceChoice(
+                w.Id,
+                DiscoveryServiceApi.WorkspaceDisplayName(w.Id),
+                w.CreationTime?.ToString("d MMM yyyy", CultureInfo.InvariantCulture),
+                w.IsCreatedBy(upn)))],
+        };
+
+    internal static string ChooseInstructions(bool othersOnly) =>
+        "Nothing has started yet. " +
+        (othersOnly
+            ? "The user has no inventory workspace of their own, but others in their organization already created the ones in workspaceChoices. "
+            : "The user's inventory workspaces are in workspaceChoices, newest first. ") +
+        "Write nothing else first. Ask the user with your question tool, as one single-choice question 'Which workspace should I use " +
+        "for this inventory?', with one option per workspaceChoices entry labelled '<name> (created <createdOn>)'" +
+        (othersOnly ? " followed by ', created by someone else'" : string.Empty) +
+        ", and a last option 'Create a new workspace'. If you have no question tool, list them as numbered options and wait for the " +
+        "answer. Then call this tool again with the same inputs and 'workspace-id' set to the chosen entry's workspaceId, or 'new' for " +
+        "a new workspace. Do not show workspace IDs.";
+
+    /// <summary>Returns the result asking the user to confirm updating a workspace someone else created.</summary>
+    internal static CreateOrUpdateInventoryCommandResult ConfirmSharedResult(string workspaceId, string? sessionId, string clientRequestId)
+    {
+        string name = DiscoveryServiceApi.WorkspaceDisplayName(workspaceId);
+        return new(true, null, null, (int)HttpStatusCode.OK, sessionId, false, null, clientRequestId, null, null, null,
+            $"Nothing has started yet. The workspace '{name}' was created by someone else in the user's organization, and everyone " +
+            "there can see it. Write nothing else first. Ask the user with your question tool, as one single-choice question " +
+            $"'{name} was created by someone else in your organization. Update it for everyone?', with the options 'Update {name}' " +
+            "and 'Create a new workspace'. If you have no question tool, ask it in one line and wait for the answer. Then call this " +
+            "tool again with the same inputs, the same 'workspace-id' and 'confirm-shared' true; or with 'workspace-id' 'new'.")
+        {
+            ResultType = ConfirmSharedResultType,
+            WorkspaceId = workspaceId,
+            WorkspaceName = name,
+            SharedWorkspace = true,
+        };
+    }
+
+    /// <summary>Returns the failure for a workspace that was deleted or is being deleted.</summary>
+    internal static CreateOrUpdateInventoryCommandResult WorkspaceGone(
+        string workspaceId, string? sessionId, string? clientRequestId, int? status, string? error)
+    {
+        string name = DiscoveryServiceApi.WorkspaceDisplayName(workspaceId);
+        return Fail("workspace", sessionId, clientRequestId, status, error ?? $"Workspace '{workspaceId}' was not found.",
+            instructions: ReplyFormat.Failure(
+                $"The workspace '{name}' no longer exists; it was deleted.",
+                "offer to continue in a new workspace.") +
+            " If they agree, call this tool again with the same inputs and 'workspace-id' 'new'.")
+            with { WorkspaceId = workspaceId, WorkspaceName = name };
+    }
+
+    internal static readonly string WorkspaceLimitInstructions = ReplyFormat.Failure(
+        "Your organization has reached its limit of inventory workspaces.",
+        "ask an admin to delete workspaces that are no longer needed, or offer to use an existing workspace.") +
+        " If they want an existing one, call this tool again with the same inputs and 'workspace-id' 'choose'.";
+
+    /// <summary>Returns the extra reply line naming the workspace the inventory runs in.</summary>
+    internal static string WorkspaceNote(string name, bool created, bool reusedDefault, bool shared) =>
+        " After that line, also write this line: '" +
+        (created ? $"It's in a new workspace, {name}, which people in your organization can see."
+            : reusedDefault ? $"Using your workspace {name}; say \"new workspace\" to start fresh."
+            : shared ? $"Updating the shared workspace {name}."
+            : $"Using workspace {name}.") +
+        "'";
 
     /// <summary>Returns the instructions for a successful file-based create or update.</summary>
     /// <remarks>The upload panel is enabled for the whole server (see <see cref="InventoryUploadWidget.IsEnabled"/>), so the server
@@ -188,7 +426,7 @@ public sealed class CreateOrUpdateInventoryCommand(ILogger<CreateOrUpdateInvento
             "a code block; never retype, shorten or split it, never show the URL inside it on its own, and do not repeat it later.",
             $"replace {FilePathPlaceholder} with the full path of the file and run the command on their own machine; do not ask " +
             "them to send the file in the chat.") +
-        " After this reply text, start tracking the inventory status right away with this sessionId and operationId; do not wait " +
+        " After this reply text, start tracking the inventory status right away with this workspaceId, sessionId and operationId; do not wait " +
         "for the user to say the upload has finished. " + TrackUntilDone;
 
     private static string StartedHeadline(bool reusedSession) => reusedSession
@@ -196,7 +434,7 @@ public sealed class CreateOrUpdateInventoryCommand(ILogger<CreateOrUpdateInvento
         : "Inventory started.";
 
     private const string TrackUntilDone =
-        "Track it with the inventory wait tool (same sessionId and operationId), calling it again quietly, writing nothing to the " +
+        "Track it with the inventory wait tool (same workspaceId, sessionId and operationId), calling it again quietly, writing nothing to the " +
         "user between calls, until isCompleted is true; then reply once with the format the final result gives, and give your " +
         "explanation only in that final reply. Never tell the user to upload or choose their file, or that you are still waiting for it: you " +
         "cannot tell whether it has arrived. If you must stop before it completes, reply only: 'Your inventory isn't ready yet. Ask " +
@@ -221,7 +459,7 @@ public sealed class CreateOrUpdateInventoryCommand(ILogger<CreateOrUpdateInvento
         $"(at most {MaxFileSizeMegabytes} MB, within {UploadWindowMinutes} minutes) and shows when it is uploaded. Write exactly " +
         $"one line now, '{StartedHeadline(reusedSession)} I'll post the summary here when it's ready.', and nothing about uploading " +
         "or choosing a file. Do not show uploadCommand or the URL in it, and do not ask them to send the file in the chat. Then, " +
-        "in this same turn, start tracking the inventory with this sessionId and operationId; it stays in progress until the file " +
+        "in this same turn, start tracking the inventory with this workspaceId, sessionId and operationId; it stays in progress until the file " +
         "arrives and is processed, so do not wait for the user to say it is uploaded. " + TrackUntilDone +
         " Only if they say the panel is missing or the upload failed, show uploadCommand exactly as returned in a code block " +
         $"and ask them to replace {FilePathPlaceholder} with their file path and run it (AzCopy v10).";
@@ -230,36 +468,25 @@ public sealed class CreateOrUpdateInventoryCommand(ILogger<CreateOrUpdateInvento
         "Inventory could not be started (temporary service problem).",
         "offer to try once more; if it fails again, ask them to try again later.");
 
-    /// <summary>Returns the instructions when the user already has a different active inventory session.</summary>
-    internal static string ActiveSessionInstructions(string activeSessionId) =>
-        ReplyFormat.Reply(
-            $"You already have an active inventory ('{activeSessionId}').",
-            "that only one active inventory is kept per user.",
-            "offer to continue with it.") +
-        $" If they agree, use '{activeSessionId}' as the session ID for this and later updates.";
-
     /// <summary>Error shown when the inventory is still busy with an earlier operation.</summary>
     internal const string BusyError =
         "The current inventory is still busy with an earlier request: it is waiting for its file upload or still processing it.";
 
-    /// <summary>Instructions when the inventory is still busy with an earlier operation.</summary>
-    internal static readonly string BusyInstructions = ReplyFormat.Reply(
-        "Your inventory is still busy with an earlier request.",
+    /// <summary>Instructions when the workspace's inventory is still busy with an earlier operation.</summary>
+    internal static string BusyInstructions(string workspaceName) => ReplyFormat.Reply(
+        $"The inventory in workspace {workspaceName} is still busy with an earlier request.",
         "it is waiting for the earlier file upload or still processing it; if no file is uploaded, it frees up by itself " +
         "after about 30 minutes. Do not call it an internal error.",
-        "upload the earlier file, or wait and try again; offer to start a new session instead (which closes the busy one) " +
-        "only if they want to start over now.");
+        "upload the earlier file, or wait and try again; or start this inventory in a new workspace.") +
+        " If they want a new workspace, call this tool again with the same inputs and 'workspace-id' 'new'.";
 
     /// <summary>
     /// Returns whether a failed invoke was rejected because the session is still running an earlier operation: the Discovery
-    /// Service answers 400 InvalidParameter on SessionState while the session is Invoking.
+    /// Service answers 400 SessionBusy (older builds: InvalidParameter on SessionState) while the session is Invoking.
     /// </summary>
     internal static bool IsSessionBusy(int? status, string? error) =>
         status == (int)HttpStatusCode.BadRequest && error is not null &&
-        error.Contains("SessionState", StringComparison.OrdinalIgnoreCase);
-
-    private static CreateOrUpdateInventoryCommandResult Busy(string sessionId, string clientRequestId, int? status) =>
-        Fail("invokeSession", sessionId, clientRequestId, status, BusyError, instructions: BusyInstructions);
+        (error.Contains("SessionBusy", StringComparison.OrdinalIgnoreCase) || error.Contains("SessionState", StringComparison.OrdinalIgnoreCase));
 
     /// <summary>
     /// Returns the instructions for a failed call, by the step that failed, the Discovery Service HTTP status (null when it
@@ -283,27 +510,38 @@ public sealed class CreateOrUpdateInventoryCommand(ILogger<CreateOrUpdateInvento
     /// <summary>
     /// Updates an existing inventory from the message alone (inputType Text): the Discovery Service continues the skill
     /// conversation without issuing an upload URL. The session is not created first, so an unknown session fails with 404
-    /// rather than starting an empty inventory, and a session with no completed import fails with 400.
+    /// rather than starting an empty inventory, and a session with no completed import fails with 400. The workspace is joined
+    /// first, as on every call, so a deleted workspace is reported as such.
     /// </summary>
     private async Task<CreateOrUpdateInventoryCommandResult> RunTextOnlyAsync(
-        string baseUrl, string sessionId, string message, string token, CancellationToken cancellationToken)
+        string baseUrl, string workspaceId, string sessionId, string message, string token, string clientRequestId, CancellationToken cancellationToken)
     {
-        string clientRequestId = Guid.NewGuid().ToString();
+        DiscoveryServiceApi.DsResponse join = await DiscoveryServiceApi.SendAsync(
+            _logger, HttpMethod.Put, DiscoveryServiceApi.WorkspaceUrl(baseUrl, workspaceId), token, null, clientRequestId, "join workspace", cancellationToken);
+        if (join.Status is not (>= 200 and < 300))
+        {
+            return DiscoveryServiceApi.IsWorkspaceGone(join.Error)
+                ? WorkspaceGone(workspaceId, sessionId, clientRequestId, join.Status, join.Error)
+                : Fail("createWorkspace", sessionId, clientRequestId, join.Status, join.Error, textOnly: true) with { WorkspaceId = workspaceId };
+        }
+
         DiscoveryServiceApi.DsResponse invoke = await DiscoveryServiceApi.SendAsync(
-            _logger, HttpMethod.Post, DiscoveryServiceApi.InvokeUrl(baseUrl, sessionId), token, BuildInvokeBody(message, textOnly: true),
-            clientRequestId, "invoke session", cancellationToken);
+            _logger, HttpMethod.Post, DiscoveryServiceApi.WorkspaceInvokeUrl(baseUrl, workspaceId, sessionId), token,
+            BuildInvokeBody(message, textOnly: true), clientRequestId, "invoke session", cancellationToken);
         if (invoke.Status is not (>= 200 and < 300))
         {
-            return IsSessionBusy(invoke.Status, invoke.Error)
-                ? Busy(sessionId, clientRequestId, invoke.Status)
-                : Fail("invokeSession", sessionId, clientRequestId, invoke.Status, invoke.Error, textOnly: true);
+            return InvokeFailure(workspaceId, sessionId, clientRequestId, invoke, textOnly: true);
         }
 
         string? operationId = DiscoveryServiceApi.ReadValue(invoke.Body, "operationId");
         _logger.LogInformation(
-            "AzureMigrate inventory: session {SessionId} invoked with text only (operation {OperationId}, request {RequestId}).",
-            sessionId, operationId, clientRequestId);
-        return TextOnlyResult(sessionId, operationId, clientRequestId, invoke.Status);
+            "AzureMigrate inventory: workspace {WorkspaceId} session {SessionId} invoked with text only (operation {OperationId}, request {RequestId}).",
+            workspaceId, sessionId, operationId, clientRequestId);
+        return TextOnlyResult(sessionId, operationId, clientRequestId, invoke.Status) with
+        {
+            WorkspaceId = workspaceId,
+            WorkspaceName = DiscoveryServiceApi.WorkspaceDisplayName(workspaceId),
+        };
     }
 
     /// <summary>Returns the validation error for a text-only update, or null when the options are valid.</summary>
@@ -350,7 +588,7 @@ public sealed class CreateOrUpdateInventoryCommand(ILogger<CreateOrUpdateInvento
                 "Applying your change to the inventory.",
                 "the change as the user asked for it, in their words; nothing needs to be uploaded.",
                 "the result follows here when it is applied.") +
-                " Right away, in this same reply, start tracking the inventory status with this sessionId and operationId. " +
+                " Right away, in this same reply, start tracking the inventory status with this workspaceId, sessionId and operationId. " +
                 TrackUntilDone);
 
     /// <summary>
@@ -373,7 +611,13 @@ public sealed class CreateOrUpdateInventoryCommand(ILogger<CreateOrUpdateInvento
     internal static CreateOrUpdateInventoryCommandResult Fail(
         string step, string? sessionId, string? clientRequestId, int? status, string? error, bool textOnly = false, string? instructions = null) =>
         new(false, error ?? "Unknown error.", step, status, sessionId, false, null, clientRequestId, null, null, null,
-            instructions ?? GetFailureInstructions(step, status, textOnly));
+            instructions ?? GetFailureInstructions(step, status, textOnly))
+        {
+            ResultType = FailedResult,
+        };
+
+    /// <summary>Result type of a failed call.</summary>
+    internal const string FailedResult = "failed";
 
     /// <summary>Result of the inventory create-or-update command.</summary>
     public sealed record CreateOrUpdateInventoryCommandResult(
@@ -388,5 +632,27 @@ public sealed class CreateOrUpdateInventoryCommand(ILogger<CreateOrUpdateInvento
         string? UploadCommand,
         int? UploadWindowMinutes,
         int? MaxFileSizeMegabytes,
-        string? Instructions);
+        string? Instructions)
+    {
+        /// <summary>Gets the kind of result: started, chooseWorkspace, confirmSharedUpdate or failed.</summary>
+        public string? ResultType { get; init; }
+
+        /// <summary>Gets the workspace the inventory runs in.</summary>
+        public string? WorkspaceId { get; init; }
+
+        /// <summary>Gets the workspace name shown to users.</summary>
+        public string? WorkspaceName { get; init; }
+
+        /// <summary>Gets whether this call created the workspace.</summary>
+        public bool? WorkspaceCreated { get; init; }
+
+        /// <summary>Gets whether someone else created the workspace.</summary>
+        public bool? SharedWorkspace { get; init; }
+
+        /// <summary>Gets the workspaces to choose from, newest first.</summary>
+        public List<WorkspaceChoice>? WorkspaceChoices { get; init; }
+    }
+
+    /// <summary>A workspace the user can choose.</summary>
+    public sealed record WorkspaceChoice(string WorkspaceId, string Name, string? CreatedOn, bool CreatedByYou);
 }

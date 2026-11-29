@@ -22,7 +22,7 @@ namespace Azure.Mcp.Tools.AzureMigrate.Commands.Inventory;
     Description = "Gets a download link for an output of a finished Azure Catalyst inventory. " +
         "When: the user asks to download, export or get the file of their inventory, after the inventory status tool reports it " +
         "as completed. " +
-        "How: pass 'session-id' from the latest create-or-update result in the conversation; ask the user to start an inventory if " +
+        "How: pass 'workspace-id' and 'session-id' from the latest create-or-update result in the conversation; ask the user to start an inventory if " +
         "there is none. Set 'output' to 'refined' for the refined (cleaned-up) inventory file, which is the default, or to " +
         "'offline' for the offline zip package; ask the user if it is unclear which one they want. " +
         "Returns: 'downloadUrl', 'downloadCommand' (an azcopy command) and 'instructions'. " +
@@ -58,7 +58,13 @@ public sealed class ExportInventoryCommand(ILogger<ExportInventoryCommand> logge
 
     private async Task<ExportInventoryCommandResult> RunAsync(string baseUrl, ExportInventoryOptions options, CancellationToken cancellationToken)
     {
+        string? workspaceId = options.WorkspaceId?.Trim().ToLowerInvariant();
         string? sessionId = options.SessionId?.Trim();
+        if (!DiscoveryServiceApi.IsValidWorkspaceId(workspaceId))
+        {
+            return Fail(sessionId, null, null, "'workspace-id' is required: the 'workspaceId' from the latest create-or-update result.");
+        }
+
         if (!DiscoveryServiceApi.IsValidSessionId(sessionId))
         {
             return Fail(sessionId, null, null, "'session-id' is required: 1-20 characters using only letters, digits, '-' or '_'.");
@@ -77,7 +83,7 @@ public sealed class ExportInventoryCommand(ILogger<ExportInventoryCommand> logge
         }
 
         DiscoveryServiceApi.DsResponse response = await DiscoveryServiceApi.SendAsync(
-            _logger, HttpMethod.Post, DiscoveryServiceApi.ExportUrl(baseUrl, sessionId!, DiscoveryServiceApi.ToArtifacts(output)), token, null,
+            _logger, HttpMethod.Post, DiscoveryServiceApi.WorkspaceExportUrl(baseUrl, workspaceId!, sessionId!, DiscoveryServiceApi.ToArtifacts(output)), token, null,
             Guid.NewGuid().ToString(), "export", cancellationToken);
         return Parse(sessionId!, output, response);
     }

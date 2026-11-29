@@ -109,6 +109,8 @@ internal static class InventoryUploadWidget
             if (typeof node !== 'object') { return null; }
             // Null fields are omitted, so a text-only result has no 'uploadCommand'; 'success' identifies it.
             if (typeof node.sessionId === 'string' && ('success' in node || 'uploadCommand' in node || 'isCompleted' in node)) { return node; }
+            // A workspace picker or confirmation has no session yet; 'resultType' identifies it.
+            if (typeof node.resultType === 'string' && 'success' in node) { return node; }
             if (node.success === false && 'error' in node) { return node; }
             for (var k in node) { var r = findResult(node[k], depth + 1); if (r) { return r; } }
             return null;
@@ -125,17 +127,23 @@ internal static class InventoryUploadWidget
               show('hint', reason || 'The inventory could not be started. See the chat for details.', 'err');
               return;
             }
+            if (r.resultType === 'chooseWorkspace' || r.resultType === 'confirmSharedUpdate') {
+              el('title').textContent = 'Choose a workspace';
+              show('hint', 'Pick the workspace for this inventory in the chat.', 'muted');
+              return;
+            }
             ctx.sessionId = r.sessionId; ctx.operationId = r.operationId;
             var m = /"(https:\/\/[^"]+)"\s+--from-to/.exec(r.uploadCommand || '');
+            var inWorkspace = typeof r.workspaceName === 'string' ? ' (' + r.workspaceName + ')' : '';
             if (!m) {
               // The host renders the panel on every call of the tool, including text-only updates. Show progress, not a file picker.
-              el('title').textContent = 'Updating your inventory';
+              el('title').textContent = 'Updating your inventory' + inWorkspace;
               show('hint', 'Applying your change; nothing needs to be uploaded. Copilot posts the result in the chat when it is done.', 'muted');
               return;
             }
             ctx.uploadUrl = m[1];
             diag.storageOrigin = ctx.uploadUrl.split('/').slice(0, 3).join('/');
-            el('title').textContent = 'Upload your inventory file';
+            el('title').textContent = 'Upload your inventory file' + inWorkspace;
             dropEl.style.display = ''; el('progrow').style.display = '';
             setReady(true);
             show('hint', 'Choose your CMDB, CSV or Excel export (up to 500 MB) within ' + (r.uploadWindowMinutes || 30) + ' minutes.', 'muted');

@@ -70,13 +70,120 @@ public class InventoryCommandTests
         Assert.Equal(expected, DiscoveryServiceApi.IsValidSessionId(id));
 
     [Fact]
-    public void OperationStatusUrl_IsBuiltFromSessionAndOperation()
+    public void OperationStatusUrl_IsBuiltFromWorkspaceSessionAndOperation()
     {
         Guid op = Guid.Parse("11111111-2222-3333-4444-555555555555");
 
         Assert.Equal(
-            "https://ds/mcprestapi/sessions/s1/operationstatus/11111111-2222-3333-4444-555555555555?api-version=2026-11-11-preview",
-            DiscoveryServiceApi.OperationStatusUrl("https://ds", "s1", op));
+            "https://ds/mcprestapi/workspaces/w1/sessions/s1/operationstatus/11111111-2222-3333-4444-555555555555?api-version=2026-11-11-preview",
+            DiscoveryServiceApi.WorkspaceOperationStatusUrl("https://ds", "w1", "s1", op));
+    }
+
+    [Theory]
+    [InlineData("inventory-29nov-a3f", "Inventory 29 Nov (a3f)")]
+    [InlineData("inventory-1jan-0b9", "Inventory 1 Jan (0b9)")]
+    [InlineData("inventory-29xyz-a3f", "inventory-29xyz-a3f")]
+    [InlineData("team-ws", "team-ws")]
+    public void WorkspaceDisplayName_DecodesGeneratedIds(string id, string expected) =>
+        Assert.Equal(expected, DiscoveryServiceApi.WorkspaceDisplayName(id));
+
+    [Fact]
+    public void NewWorkspaceId_IsValidAndDisplaysDate()
+    {
+        string id = DiscoveryServiceApi.NewWorkspaceId(new DateTimeOffset(2026, 11, 29, 0, 0, 0, TimeSpan.Zero));
+
+        Assert.True(DiscoveryServiceApi.IsValidWorkspaceId(id));
+        Assert.StartsWith("Inventory 29 Nov (", DiscoveryServiceApi.WorkspaceDisplayName(id));
+    }
+
+    [Theory]
+    [InlineData("{\"upn\":\"alice@contoso.com\",\"preferred_username\":\"x@y\"}", "alice@contoso.com")]
+    [InlineData("{\"preferred_username\":\"bob@contoso.com\"}", "bob@contoso.com")]
+    [InlineData("{\"oid\":\"1\"}", null)]
+    public void ReadCallerUpn_PrefersUpnThenPreferredUsername(string payload, string? expected)
+    {
+        string b64 = Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(payload)).TrimEnd('=').Replace('+', '-').Replace('/', '_');
+
+        Assert.Equal(expected, DiscoveryServiceApi.ReadCallerUpn($"h.{b64}.s"));
+        Assert.Null(DiscoveryServiceApi.ReadCallerUpn("not-a-jwt"));
+    }
+
+    [Fact]
+    public void ReadWorkspaces_KeepsOrderAndMatchesCreator()
+    {
+        const string body = "{\"value\":[" +
+            "{\"id\":\"Inventory-29nov-a3f\",\"state\":\"Active\",\"createdBy\":\"Alice@Contoso.com\",\"creationTime\":\"2026-11-29T10:00:00Z\"}," +
+            "{\"id\":\"inventory-1nov-b00\",\"state\":\"Deleting\",\"createdBy\":\"bob@contoso.com\"}," +
+            "{\"id\":\"bad id!\"}]}";
+
+        var list = DiscoveryServiceApi.ReadWorkspaces(body);
+
+        Assert.Equal(2, list.Count);
+        Assert.Equal("inventory-29nov-a3f", list[0].Id);
+        Assert.True(list[0].IsCreatedBy("alice@contoso.com"));
+        Assert.False(list[0].IsCreatedBy(null));
+        Assert.False(list[0].IsGone);
+        Assert.True(list[1].IsGone);
+        Assert.Empty(DiscoveryServiceApi.ReadWorkspaces("not json"));
+    }
+
+    [Theory]
+    [InlineData("{\"error\":{\"code\":\"WorkspaceDeleting\"}}", true)]
+    [InlineData("{\"error\":{\"code\":\"WorkspaceNotFound\"}}", true)]
+    [InlineData("{\"error\":{\"code\":\"SessionBusy\"}}", false)]
+    [InlineData(null, false)]
+    public void IsWorkspaceGone_DetectsDeletedWorkspace(string? error, bool expected) =>
+        Assert.Equal(expected, DiscoveryServiceApi.IsWorkspaceGone(error));
+
+    [Theory]
+    [InlineData(null, null, false)]
+    [InlineData("new", null, false)]
+    [InlineData("choose", null, false)]
+    [InlineData("inventory-29nov-a3f", "inv-1", false)]
+    [InlineData(null, "inv-1", true)]
+    [InlineData("new", "inv-1", true)]
+    [InlineData("bad id!", null, true)]
+    public void ValidateWorkspace_RequiresWorkspaceWithSession(string? workspace, string? sessionId, bool expectError) =>
+        Assert.Equal(expectError, CreateOrUpdateInventoryCommand.ValidateWorkspace(workspace, sessionId) is not null);
+
+    [Fact]
+    public void IsArchivedSession_DetectsArchivedSessionError()
+    {
+        Assert.True(CreateOrUpdateInventoryCommand.IsArchivedSession("{\"error\":{\"code\":\"ArchivedSessionCannotBeReactivated\"}}"));
+        Assert.False(CreateOrUpdateInventoryCommand.IsArchivedSession(null));
+    }
+
+    [Fact]
+    public void ChooseResult_ListsChoicesWithoutStartingAnything()
+    {
+        var choices = new List<DiscoveryServiceApi.WorkspaceInfo>
+        {
+            new("inventory-29nov-a3f", "Active", "alice@contoso.com", new DateTimeOffset(2026, 11, 29, 0, 0, 0, TimeSpan.Zero)),
+            new("inventory-1nov-b00", "Active", "bob@contoso.com", null),
+        };
+
+        var r = CreateOrUpdateInventoryCommand.ChooseResult(choices, "alice@contoso.com", othersOnly: false, "req");
+
+        Assert.True(r.Success);
+        Assert.Null(r.SessionId);
+        Assert.Equal("chooseWorkspace", r.ResultType);
+        Assert.Equal(2, r.WorkspaceChoices!.Count);
+        Assert.Equal("Inventory 29 Nov (a3f)", r.WorkspaceChoices[0].Name);
+        Assert.Equal("29 Nov 2026", r.WorkspaceChoices[0].CreatedOn);
+        Assert.True(r.WorkspaceChoices[0].CreatedByYou);
+        Assert.False(r.WorkspaceChoices[1].CreatedByYou);
+        Assert.Contains("Create a new workspace", r.Instructions);
+    }
+
+    [Fact]
+    public void ConfirmSharedResult_AsksBeforeUpdatingSharedWorkspace()
+    {
+        var r = CreateOrUpdateInventoryCommand.ConfirmSharedResult("inventory-29nov-a3f", null, "req");
+
+        Assert.True(r.Success);
+        Assert.Equal("confirmSharedUpdate", r.ResultType);
+        Assert.True(r.SharedWorkspace);
+        Assert.Contains("Update Inventory 29 Nov (a3f)", r.Instructions);
     }
 
     [Fact]
@@ -168,6 +275,7 @@ public class InventoryCommandTests
     [Theory]
     [InlineData(400, "{\"error\":{\"fdsErrorCode\":\"BadRequest\",\"message\":\"An invalid parameter SessionState was passed.\"}}", true)]
     [InlineData(400, "{\"error\":{\"fdsErrorCode\":\"BadRequest\",\"message\":\"An invalid parameter InputType was passed.\"}}", false)]
+    [InlineData(400, "{\"error\":{\"code\":\"SessionBusy\"}}", true)]
     [InlineData(500, "SessionState", false)]
     [InlineData(400, null, false)]
     public void IsSessionBusy_DetectsInvokeRejectedWhileSessionRuns(int? status, string? error, bool expected) =>
@@ -177,10 +285,11 @@ public class InventoryCommandTests
     public void Fail_UsesExplicitInstructionsWhenGiven()
     {
         var r = CreateOrUpdateInventoryCommand.Fail("createSession", "inv-1", "req", 409, "conflict",
-            instructions: CreateOrUpdateInventoryCommand.ActiveSessionInstructions("inv-old"));
+            instructions: CreateOrUpdateInventoryCommand.BusyInstructions("Inventory 29 Nov (a3f)"));
 
         Assert.False(r.Success);
-        Assert.Contains("'inv-old'", r.Instructions);
+        Assert.Equal("failed", r.ResultType);
+        Assert.Contains("Inventory 29 Nov (a3f)", r.Instructions);
     }
 
     [Fact]
@@ -295,10 +404,10 @@ public class InventoryCommandTests
     private const string ReadSas = "https://acct.blob.core.windows.net/c/inv/output.csv?sv=2022-11-02&sp=r&sr=b&sig=abc%3D";
 
     [Fact]
-    public void ExportUrl_IsBuiltFromSession() =>
+    public void ExportUrl_IsBuiltFromWorkspaceAndSession() =>
         Assert.Equal(
-            "https://ds/mcprestapi/sessions/s1/export?api-version=2026-11-11-preview&artifacts=internal",
-            DiscoveryServiceApi.ExportUrl("https://ds", "s1", "internal"));
+            "https://ds/mcprestapi/workspaces/w1/sessions/s1/export?api-version=2026-11-11-preview&artifacts=internal",
+            DiscoveryServiceApi.WorkspaceExportUrl("https://ds", "w1", "s1", "internal"));
 
     [Fact]
     public void BuildDownloadCommand_QuotesSas()

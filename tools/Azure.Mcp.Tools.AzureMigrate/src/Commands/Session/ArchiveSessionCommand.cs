@@ -16,7 +16,7 @@ namespace Azure.Mcp.Tools.AzureMigrate.Commands.Session;
 
 /// <summary>
 /// POC: closes (archives) the caller's inventory (Discovery) session and business case (HA) session together
-/// (POST /mcprestapi/sessions/{id}/archive on each Discovery Service), so the next inventory and business case start in new sessions.
+/// (POST .../sessions/{id}/archive on each Discovery Service; the inventory ones in the given workspace), so the next inventory and business case start in new sessions.
 /// </summary>
 /// <remarks>
 /// The inventory sessions are found from the session list. The business case Discovery Service may not serve the list and read
@@ -33,7 +33,7 @@ namespace Azure.Mcp.Tools.AzureMigrate.Commands.Session;
         "as part of another flow. Before calling it, ask with your question tool that shows choices (a dropdown), offering exactly '" +
         NewSessionChoice + "' and '" + SameSessionChoice + "', not in text; call it only for '" + NewSessionChoice + "'. For '" +
         SameSessionChoice + "' do not call it and continue the existing flow. " +
-        "How: takes no parameters. " +
+        "How: pass 'workspace-id' from the latest inventory result in the conversation, if any. " +
         "Returns: 'inventoryArchived', 'businessCaseArchived' (true once closed, or when there was nothing to close) and " +
         "'instructions'. " +
         "Next: follow 'instructions'. Do not mention tool or parameter names, or session IDs, to the user. " + ReplyFormat.ToolRule,
@@ -61,7 +61,7 @@ public sealed class ArchiveSessionCommand(ILogger<ArchiveSessionCommand> logger,
     /// <inheritdoc/>
     public override async Task<CommandResponse> ExecuteAsync(CommandContext context, ArchiveSessionOptions options, CancellationToken cancellationToken)
     {
-        ArchiveSessionCommandResult result = await RunAsync(cancellationToken);
+        ArchiveSessionCommandResult result = await RunAsync(options, cancellationToken);
 
         context.Response.Status = HttpStatusCode.OK;
         context.Response.Results = ResponseResult.Create(result, AzureMigrateJsonContext.Default.ArchiveSessionCommandResult);
@@ -69,8 +69,15 @@ public sealed class ArchiveSessionCommand(ILogger<ArchiveSessionCommand> logger,
         return context.Response;
     }
 
-    private async Task<ArchiveSessionCommandResult> RunAsync(CancellationToken cancellationToken)
+    private async Task<ArchiveSessionCommandResult> RunAsync(ArchiveSessionOptions options, CancellationToken cancellationToken)
     {
+        string? workspaceId = options.WorkspaceId?.Trim().ToLowerInvariant();
+        if (workspaceId is not null && !DiscoveryServiceApi.IsValidWorkspaceId(workspaceId))
+        {
+            return new(false, "'workspace-id' must be the 'workspaceId' from an inventory result.", false, false,
+                ReplyFormat.Failure("Your session could not be closed.", "offer to try again, or to continue in the same session."));
+        }
+
         (string? token, string? authError) = DiscoveryServiceApi.GetBearerToken(_httpContextAccessor);
         if (token is null)
         {
@@ -79,7 +86,9 @@ public sealed class ArchiveSessionCommand(ILogger<ArchiveSessionCommand> logger,
         }
 
         string clientRequestId = Guid.NewGuid().ToString();
-        Task<Outcome> inventory = ArchiveInventoryAsync(DiscoveryServiceApi.BaseUrl, token, clientRequestId, cancellationToken);
+        Task<Outcome> inventory = workspaceId is null
+            ? Task.FromResult(new Outcome(true, false, null))
+            : ArchiveInventoryAsync(DiscoveryServiceApi.BaseUrl, workspaceId, token, clientRequestId, cancellationToken);
         Task<Outcome> businessCase = ArchiveBusinessCaseAsync(HaSessionService.BaseUrl, token, clientRequestId, cancellationToken);
         await Task.WhenAll(inventory, businessCase);
         return BuildResult(inventory.Result, businessCase.Result);
@@ -112,10 +121,10 @@ public sealed class ArchiveSessionCommand(ILogger<ArchiveSessionCommand> logger,
             ReplyFormat.Failure(which, "offer to try again in a minute, or to continue in the same session."));
     }
 
-    private async Task<Outcome> ArchiveInventoryAsync(string baseUrl, string token, string clientRequestId, CancellationToken cancellationToken)
+    private async Task<Outcome> ArchiveInventoryAsync(string baseUrl, string workspaceId, string token, string clientRequestId, CancellationToken cancellationToken)
     {
         DiscoveryServiceApi.DsResponse list = await DiscoveryServiceApi.SendAsync(
-            _logger, HttpMethod.Get, SessionsUrl(baseUrl), token, null, clientRequestId, "list sessions", cancellationToken);
+            _logger, HttpMethod.Get, DiscoveryServiceApi.WorkspaceSessionsUrl(baseUrl, workspaceId), token, null, clientRequestId, "list sessions", cancellationToken);
         if (list.Status is not (>= 200 and < 300))
         {
             return new(false, false, list.Error ?? $"Listing sessions failed ({list.Status}).");
@@ -130,7 +139,7 @@ public sealed class ArchiveSessionCommand(ILogger<ArchiveSessionCommand> logger,
         foreach (string id in targets)
         {
             DiscoveryServiceApi.DsResponse archive = await DiscoveryServiceApi.SendAsync(
-                _logger, HttpMethod.Post, ArchiveUrl(baseUrl, id), token, "{}", clientRequestId, "archive session", cancellationToken);
+                _logger, HttpMethod.Post, DiscoveryServiceApi.WorkspaceArchiveUrl(baseUrl, workspaceId, id), token, "{}", clientRequestId, "archive session", cancellationToken);
             if (archive.Status is not (>= 200 and < 300))
             {
                 return new(false, true, archive.Error ?? $"Archive failed ({archive.Status}).");
@@ -146,7 +155,7 @@ public sealed class ArchiveSessionCommand(ILogger<ArchiveSessionCommand> logger,
             foreach (string id in pending.ToList())
             {
                 DiscoveryServiceApi.DsResponse get = await DiscoveryServiceApi.SendAsync(
-                    _logger, HttpMethod.Get, DiscoveryServiceApi.SessionUrl(baseUrl, id), token, null, clientRequestId, "read session", cancellationToken);
+                    _logger, HttpMethod.Get, DiscoveryServiceApi.WorkspaceSessionUrl(baseUrl, workspaceId, id), token, null, clientRequestId, "read session", cancellationToken);
                 if (string.Equals(DiscoveryServiceApi.ReadValue(get.Body, "properties", "sessionState"), ArchivedState, StringComparison.OrdinalIgnoreCase))
                 {
                     pending.Remove(id);

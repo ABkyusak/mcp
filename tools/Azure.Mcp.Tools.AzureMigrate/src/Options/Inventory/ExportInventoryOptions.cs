@@ -11,6 +11,11 @@ namespace Azure.Mcp.Tools.AzureMigrate.Options.Inventory;
 public sealed class ExportInventoryOptions
 {
     /// <summary>
+    /// Gets or sets the inventory workspace ID.
+    /// </summary>
+    [Option(Description = "Required. ID of the inventory workspace (workspaceId) returned when the inventory was created or updated.")]
+    public string? WorkspaceId { get; set; }
+    /// <summary>
     /// Gets or sets the inventory session ID.
     /// </summary>
     [Option(Description = "Required. ID of the inventory session (sessionId) returned when the inventory was created or updated.")]

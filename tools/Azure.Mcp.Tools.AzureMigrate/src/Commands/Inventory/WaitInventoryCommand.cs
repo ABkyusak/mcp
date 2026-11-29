@@ -24,7 +24,7 @@ namespace Azure.Mcp.Tools.AzureMigrate.Commands.Inventory;
     Description = "Waits quietly, for up to a few minutes per call, for an Azure Catalyst inventory operation started by the " +
         "inventory create-or-update tool. " +
         "When: only when the 'instructions' of the latest inventory result say to call the inventory wait tool. " +
-        "How: pass 'session-id' and 'operation-id' from the latest create-or-update result, unchanged. Call it directly yourself, " +
+        "How: pass 'workspace-id', 'session-id' and 'operation-id' from the latest create-or-update result, unchanged. Call it directly yourself, " +
         "one call at a time; never write or run a script or code to call it. " +
         "Returns: the same fields as the inventory status tool: 'status', 'isCompleted', 'instructions' and, when finished, either " +
         "'result' or 'errorCode'/'errorMessage'. " +
@@ -52,7 +52,7 @@ public sealed class WaitInventoryCommand(GetInventoryStatusCommand statusCommand
         {
             result = await _statusCommand.RunAsync(
                 DiscoveryServiceApi.BaseUrl,
-                new GetInventoryStatusOptions { SessionId = options.SessionId, OperationId = options.OperationId, NoWait = false },
+                new GetInventoryStatusOptions { WorkspaceId = options.WorkspaceId, SessionId = options.SessionId, OperationId = options.OperationId, NoWait = false },
                 cancellationToken);
         }
         while (result.Success && !result.IsCompleted && elapsed.Elapsed + TimeSpan.FromSeconds(GetInventoryStatusCommand.MaxWaitSeconds) <= WaitLimits.MaxWait);
