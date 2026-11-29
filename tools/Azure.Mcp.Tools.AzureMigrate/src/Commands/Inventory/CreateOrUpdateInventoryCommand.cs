@@ -35,7 +35,8 @@ namespace Azure.Mcp.Tools.AzureMigrate.Commands.Inventory;
         "to upload the inventory of my estate'; wants to correct or ask about their inventory in text, for example 'set web-01's OS " +
         "to Windows Server 2025' or 'memory is in GB'; or wants to start again after a failed or expired inventory. " +
         "How: before calling it, write nothing to the user; do not ask them to attach or send the file in the chat. Omit 'session-id' for a new " +
-        "inventory; pass the 'workspaceId' and 'sessionId' from an earlier result to update that inventory. For a text change, pass " +
+                "inventory; pass the 'workspaceId' and 'sessionId' from an earlier result to update that inventory (for a new file the user " +
+                "is first asked whether to continue in that workspace, pick another or create one). For a text change, pass " +
         "'workspace-id', 'session-id', 'message' with the user's request as written, and 'text-only' true. Omit 'workspace-id' for a " +
         "new inventory unless the user asked for a new workspace ('new') or to switch workspace ('choose'). Inventories live in " +
         "workspaces that everyone in the user's organization can see. " +
@@ -116,10 +117,12 @@ public sealed class CreateOrUpdateInventoryCommand(ILogger<CreateOrUpdateInvento
         // 'createdBy' with the token's UPN, so a caller with no UPN is treated as having none.
         string? upn = DiscoveryServiceApi.ReadCallerUpn(token);
         string? workspaceId = null;
-        bool reusedDefaultWorkspace = false;
         bool sharedWorkspace = false;
-        if (workspaceArg is null or ChooseWorkspace)
+        bool workspaceChosen = options.WorkspaceConfirmed || options.ConfirmShared;
+        if (workspaceArg is null or ChooseWorkspace || (workspaceArg != NewWorkspace && !workspaceChosen))
         {
+            // A new file always asks where it goes (continue in the current workspace, pick another one or create one) unless
+            // the user already answered; only a user with no workspace at all goes straight to a new one.
             DiscoveryServiceApi.DsResponse list = await DiscoveryServiceApi.SendAsync(
                 _logger, HttpMethod.Get, DiscoveryServiceApi.WorkspacesUrl(baseUrl), token, null, clientRequestId, "list workspaces", cancellationToken);
             if (list.Status is not (>= 200 and < 300))
@@ -128,22 +131,16 @@ public sealed class CreateOrUpdateInventoryCommand(ILogger<CreateOrUpdateInvento
             }
 
             List<DiscoveryServiceApi.WorkspaceInfo> live = [.. DiscoveryServiceApi.ReadWorkspaces(list.Body).Where(w => !w.IsGone)];
-            List<DiscoveryServiceApi.WorkspaceInfo> mine = [.. live.Where(w => w.IsCreatedBy(upn))];
-            if (workspaceArg is null && mine.Count > 0)
+            if (BuildChoices(live, upn, workspaceArg) is { Count: > 0 } choices)
             {
-                workspaceId = mine[0].Id;
-                reusedDefaultWorkspace = true;
-            }
-            else
-            {
-                List<DiscoveryServiceApi.WorkspaceInfo> choices = mine.Count > 0 ? [.. mine.Take(MaxOwnChoices)] : [.. live.Take(MaxTenantChoices)];
-                if (choices.Count > 0)
-                {
-                    return ChooseResult(choices, upn, othersOnly: mine.Count == 0, clientRequestId);
-                }
+                // In a new chat (no workspace passed) the user's latest workspace is offered as the one to continue in.
+                bool hasCurrent = workspaceArg is null ? choices[0].IsCreatedBy(upn) : workspaceArg != ChooseWorkspace && choices[0].Id == workspaceArg;
+                return ChooseResult(choices, upn, othersOnly: !live.Any(w => w.IsCreatedBy(upn)), clientRequestId,
+                    hasCurrent ? choices[0].Id : null);
             }
         }
-        else if (workspaceArg != NewWorkspace)
+
+        if (workspaceArg is not (null or NewWorkspace or ChooseWorkspace))
         {
             DiscoveryServiceApi.DsResponse get = await DiscoveryServiceApi.SendAsync(
                 _logger, HttpMethod.Get, DiscoveryServiceApi.WorkspaceUrl(baseUrl, workspaceArg), token, null, clientRequestId, "get workspace", cancellationToken);
@@ -257,7 +254,7 @@ public sealed class CreateOrUpdateInventoryCommand(ILogger<CreateOrUpdateInvento
             UploadCommand: uploadCommand,
             UploadWindowMinutes: UploadWindowMinutes,
             MaxFileSizeMegabytes: MaxFileSizeMegabytes,
-            Instructions: FileInstructions(reusedSession) + WorkspaceNote(workspaceName, workspaceCreated, reusedDefaultWorkspace, sharedWorkspace))
+            Instructions: FileInstructions(reusedSession) + WorkspaceNote(workspaceName, workspaceCreated, sharedWorkspace))
         {
             ResultType = StartedResult,
             WorkspaceId = workspaceId,
@@ -342,17 +339,39 @@ public sealed class CreateOrUpdateInventoryCommand(ILogger<CreateOrUpdateInvento
     internal static bool IsArchivedSession(string? error) =>
         error is not null && error.Contains("ArchivedSessionCannotBeReactivated", StringComparison.Ordinal);
 
-    /// <summary>Returns the result asking the user to pick a workspace (newest first) or create a new one.</summary>
+    /// <summary>
+    /// Returns the workspaces to offer for a new file, or an empty list to go ahead without asking. With an explicit workspace
+    /// (the one this chat is using) it comes first, followed by the caller's own; an explicit workspace that is no longer listed
+    /// returns nothing so the later lookup reports it as deleted.
+    /// </summary>
+    internal static List<DiscoveryServiceApi.WorkspaceInfo> BuildChoices(
+        IReadOnlyList<DiscoveryServiceApi.WorkspaceInfo> live, string? upn, string? workspaceArg)
+    {
+        List<DiscoveryServiceApi.WorkspaceInfo> mine = [.. live.Where(w => w.IsCreatedBy(upn))];
+        if (workspaceArg is null or ChooseWorkspace)
+        {
+            return mine.Count > 0 ? [.. mine.Take(MaxOwnChoices)] : [.. live.Take(MaxTenantChoices)];
+        }
+
+        DiscoveryServiceApi.WorkspaceInfo? current = live.FirstOrDefault(w => string.Equals(w.Id, workspaceArg, StringComparison.OrdinalIgnoreCase));
+        return current is null ? [] : [current, .. mine.Where(w => w.Id != current.Id).Take(MaxOwnChoices - 1)];
+    }
+
+    /// <summary>
+    /// Returns the result asking the user to pick a workspace (newest first) or create a new one. When <paramref name="currentId"/>
+    /// is set, it is the first choice and is offered as 'Continue in ...'.
+    /// </summary>
     internal static CreateOrUpdateInventoryCommandResult ChooseResult(
-        IReadOnlyList<DiscoveryServiceApi.WorkspaceInfo> choices, string? upn, bool othersOnly, string clientRequestId) =>
-        new(true, null, null, (int)HttpStatusCode.OK, null, false, null, clientRequestId, null, null, null, ChooseInstructions(othersOnly))
+        IReadOnlyList<DiscoveryServiceApi.WorkspaceInfo> choices, string? upn, bool othersOnly, string clientRequestId, string? currentId = null) =>
+        new(true, null, null, (int)HttpStatusCode.OK, null, false, null, clientRequestId, null, null, null, ChooseInstructions(othersOnly, currentId is not null))
         {
             ResultType = ChooseWorkspaceResult,
             WorkspaceChoices = [.. choices.Select(w => new WorkspaceChoice(
                 w.Id,
                 ChoiceNames(choices)[w.Id],
                 w.CreationTime?.ToString("d MMM yyyy", CultureInfo.InvariantCulture),
-                w.IsCreatedBy(upn)))],
+                w.IsCreatedBy(upn),
+                w.Id == currentId))],
         };
 
     /// <summary>
@@ -375,17 +394,24 @@ public sealed class CreateOrUpdateInventoryCommand(ILogger<CreateOrUpdateInvento
         return names;
     }
 
-    internal static string ChooseInstructions(bool othersOnly) =>
+    internal static string ChooseInstructions(bool othersOnly, bool hasCurrent = false) =>
         "Nothing has started yet. " +
-        (othersOnly
+        (hasCurrent
+            ? "The first workspaceChoices entry (isCurrent true) is the workspace to continue in: the one this chat already uses, or the user's latest one; the others are the user's other workspaces, newest first. "
+            : othersOnly
             ? "The user has no inventory workspace of their own, but others in their organization already created the ones in workspaceChoices. "
             : "The user's inventory workspaces are in workspaceChoices, newest first. ") +
-        "Write nothing else first. Ask the user with your question tool, as one single-choice question 'Which workspace should I use " +
-        "for this inventory?', with one option per workspaceChoices entry labelled '<name> (created <createdOn>)'" +
-        (othersOnly ? " followed by ', created by someone else'" : string.Empty) +
-        ", and a last option 'Create a new workspace'. If you have no question tool, list them as numbered options and wait for the " +
-        "answer. Then call this tool again with the same inputs and 'workspace-id' set to the chosen entry's workspaceId, or 'new' for " +
-        "a new workspace. Do not show workspace IDs.";
+        "Write nothing else first. Ask the user with your question tool, as one single-choice question " +
+        (hasCurrent ? "'Where should I add this inventory?'" : "'Which workspace should I use for this inventory?'") +
+        ", with one option per workspaceChoices entry labelled " +
+        (hasCurrent ? "'Continue in <name>' for the isCurrent entry and " : string.Empty) +
+        "'<name> (created <createdOn>)'" +
+        (hasCurrent ? " for the others" : string.Empty) +
+        ", adding ', created by someone else' when createdByYou is false, and a last option 'Create a new workspace'. " +
+        "If you have no question tool, list them as numbered options and wait for the answer. Then call this tool again with the " +
+        "same inputs, 'workspace-id' set to the chosen entry's workspaceId and 'workspace-confirmed' true (also 'confirm-shared' " +
+        "true when that entry's createdByYou is false), or 'workspace-id' 'new' for a new workspace. Keep 'session-id' only if " +
+        "they chose the isCurrent entry; otherwise omit it. Do not show workspace IDs.";
 
     /// <summary>Returns the result asking the user to confirm updating a workspace someone else created.</summary>
     internal static CreateOrUpdateInventoryCommandResult ConfirmSharedResult(string workspaceId, string? sessionId, string clientRequestId)
@@ -424,10 +450,9 @@ public sealed class CreateOrUpdateInventoryCommand(ILogger<CreateOrUpdateInvento
         " If they want an existing one, call this tool again with the same inputs and 'workspace-id' 'choose'.";
 
     /// <summary>Returns the extra reply line naming the workspace the inventory runs in.</summary>
-    internal static string WorkspaceNote(string name, bool created, bool reusedDefault, bool shared) =>
+    internal static string WorkspaceNote(string name, bool created, bool shared) =>
         " After that line, also write this line: '" +
         (created ? $"It's in a new workspace, {name}, which people in your organization can see."
-            : reusedDefault ? $"Saving this to your current workspace ({name}). Ask me to start a new workspace."
             : shared ? $"Updating the shared workspace {name}."
             : $"Using workspace {name}.") +
         "'";
@@ -672,5 +697,5 @@ public sealed class CreateOrUpdateInventoryCommand(ILogger<CreateOrUpdateInvento
     }
 
     /// <summary>A workspace the user can choose.</summary>
-    public sealed record WorkspaceChoice(string WorkspaceId, string Name, string? CreatedOn, bool CreatedByYou);
+    public sealed record WorkspaceChoice(string WorkspaceId, string Name, string? CreatedOn, bool CreatedByYou, bool IsCurrent = false);
 }

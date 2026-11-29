@@ -13,11 +13,19 @@ public sealed class CreateOrUpdateInventoryOptions
     /// <summary>
     /// Gets or sets the workspace: omitted for the default, 'new' to create one, 'choose' to pick one, or a workspace ID.
     /// </summary>
-    [Option(Description = "Optional. The inventory workspace. Omit to use the user's default workspace (their latest one; if they have " +
-        "none, a picker or a new workspace is returned). 'new' creates a new workspace (the user said 'new workspace' or picked " +
-        "'Create a new workspace'). 'choose' lists the user's workspaces to switch to (the user asked to switch workspace). " +
-        "Otherwise the 'workspaceId' from an earlier result or picker choice.")]
+    [Option(Description = "Optional. The inventory workspace. Omit when the chat has no earlier result: the user is asked which of " +
+        "their workspaces to use, or a new one is created if they have none. 'new' creates a new workspace (the user said 'new " +
+        "workspace' or picked 'Create a new workspace'). 'choose' lists the user's workspaces to switch to (the user asked to switch " +
+        "workspace). Otherwise the 'workspaceId' from an earlier result or picker choice; for a new file the user is asked first " +
+        "whether to continue in it unless 'workspace-confirmed' is true.")]
     public string? WorkspaceId { get; set; }
+
+    /// <summary>
+    /// Gets or sets whether the user picked <see cref="WorkspaceId"/> from a workspace choice.
+    /// </summary>
+    [Option(Description = "Optional. Set true only when calling again after the user picked a workspace from an earlier " +
+        "chooseWorkspace result, with 'workspace-id' set to the chosen workspaceId.")]
+    public bool WorkspaceConfirmed { get; set; }
 
     /// <summary>
     /// Gets or sets whether the user confirmed updating a workspace someone else created.

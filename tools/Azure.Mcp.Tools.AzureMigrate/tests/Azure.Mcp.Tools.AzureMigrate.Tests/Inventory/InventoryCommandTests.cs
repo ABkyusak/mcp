@@ -191,6 +191,42 @@ public class InventoryCommandTests
     }
 
     [Fact]
+    public void BuildChoices_ExplicitWorkspace_ComesFirstThenOwnWorkspaces()
+    {
+        var live = new List<DiscoveryServiceApi.WorkspaceInfo>
+        {
+            new("inventory-29nov-c0b", "Active", "alice@contoso.com", null),
+            new("inventory-28nov-d11", "Active", "bob@contoso.com", null),
+            new("inventory-27nov-e22", "Active", "alice@contoso.com", null),
+        };
+
+        var choices = CreateOrUpdateInventoryCommand.BuildChoices(live, "alice@contoso.com", "inventory-27nov-e22");
+
+        Assert.Equal(["inventory-27nov-e22", "inventory-29nov-c0b"], choices.Select(c => c.Id));
+        Assert.Empty(CreateOrUpdateInventoryCommand.BuildChoices(live, "alice@contoso.com", "inventory-1nov-gone"));
+        Assert.Equal(["inventory-29nov-c0b", "inventory-27nov-e22"], CreateOrUpdateInventoryCommand.BuildChoices(live, "alice@contoso.com", null).Select(c => c.Id));
+    }
+
+    [Fact]
+    public void ChooseResult_WithCurrent_OffersContinueAndNewWorkspace()
+    {
+        var choices = new List<DiscoveryServiceApi.WorkspaceInfo>
+        {
+            new("inventory-29nov-c0b", "Active", "alice@contoso.com", new DateTimeOffset(2026, 11, 29, 12, 0, 0, TimeSpan.Zero)),
+            new("inventory-28nov-d11", "Active", "alice@contoso.com", new DateTimeOffset(2026, 11, 28, 9, 0, 0, TimeSpan.Zero)),
+        };
+
+        var r = CreateOrUpdateInventoryCommand.ChooseResult(choices, "alice@contoso.com", othersOnly: false, "req", "inventory-29nov-c0b");
+
+        Assert.Equal("chooseWorkspace", r.ResultType);
+        Assert.True(r.WorkspaceChoices![0].IsCurrent);
+        Assert.False(r.WorkspaceChoices[1].IsCurrent);
+        Assert.Contains("'Continue in <name>'", r.Instructions);
+        Assert.Contains("Create a new workspace", r.Instructions);
+        Assert.Contains("'workspace-confirmed' true", r.Instructions);
+    }
+
+    [Fact]
     public void ConfirmSharedResult_AsksBeforeUpdatingSharedWorkspace()
     {
         var r = CreateOrUpdateInventoryCommand.ConfirmSharedResult("inventory-29nov-a3f", null, "req");
