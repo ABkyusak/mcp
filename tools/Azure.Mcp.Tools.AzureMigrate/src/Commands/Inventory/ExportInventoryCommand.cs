@@ -13,7 +13,7 @@ namespace Azure.Mcp.Tools.AzureMigrate.Commands.Inventory;
 
 /// <summary>
 /// POC: returns a read-only download link for the processed output of a finished inventory with one call to the
-/// Discovery Service (POST /mcprestapi/sessions/{id}/export), forwarding the caller's bearer token unchanged.
+/// Discovery Service (POST /mcprestapi/workspaces/{ws}/sessions/{id}/export), forwarding the caller's bearer token unchanged.
 /// </summary>
 [CommandMetadata(
     Id = "88304b20-dbf6-4c54-8202-c7a6613b0bb7",

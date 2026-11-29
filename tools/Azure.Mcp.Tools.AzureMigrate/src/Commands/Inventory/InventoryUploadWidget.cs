@@ -14,7 +14,7 @@ namespace Azure.Mcp.Tools.AzureMigrate.Commands.Inventory;
 /// </summary>
 internal static class InventoryUploadWidget
 {
-    internal const string ResourceUri = "ui://azuremigrate/inventory-upload-v3.html";
+    internal const string ResourceUri = "ui://azuremigrate/inventory-upload-v4.html";
 
     /// <summary>Comma-separated origins (e.g. https://acct.blob.core.windows.net) the widget may connect to.</summary>
     internal const string DomainsSetting = "AZMIGRATE_INVENTORY_WIDGET_DOMAINS";

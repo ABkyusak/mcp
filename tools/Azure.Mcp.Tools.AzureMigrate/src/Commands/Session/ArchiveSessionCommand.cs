@@ -156,7 +156,7 @@ public sealed class ArchiveSessionCommand(ILogger<ArchiveSessionCommand> logger,
             {
                 DiscoveryServiceApi.DsResponse get = await DiscoveryServiceApi.SendAsync(
                     _logger, HttpMethod.Get, DiscoveryServiceApi.WorkspaceSessionUrl(baseUrl, workspaceId, id), token, null, clientRequestId, "read session", cancellationToken);
-                if (string.Equals(DiscoveryServiceApi.ReadValue(get.Body, "properties", "sessionState"), ArchivedState, StringComparison.OrdinalIgnoreCase))
+                if (string.Equals(DiscoveryServiceApi.ReadValue(get.Body, "sessionState"), ArchivedState, StringComparison.OrdinalIgnoreCase))
                 {
                     pending.Remove(id);
                 }
@@ -253,8 +253,8 @@ public sealed class ArchiveSessionCommand(ILogger<ArchiveSessionCommand> logger,
             {
                 string raw = session.GetRawText();
                 string? id = DiscoveryServiceApi.ReadValue(raw, "id");
-                string? skill = DiscoveryServiceApi.ReadValue(raw, "properties", "skillType");
-                string? state = DiscoveryServiceApi.ReadValue(raw, "properties", "sessionState");
+                string? skill = DiscoveryServiceApi.ReadValue(raw, "skillType");
+                string? state = DiscoveryServiceApi.ReadValue(raw, "sessionState");
                 if (DiscoveryServiceApi.IsValidSessionId(id)
                     && string.Equals(skill, skillType, StringComparison.OrdinalIgnoreCase)
                     && !string.Equals(state, ArchivedState, StringComparison.OrdinalIgnoreCase))

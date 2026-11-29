@@ -14,7 +14,7 @@ namespace Azure.Mcp.Tools.AzureMigrate.Commands.Inventory;
 
 /// <summary>
 /// POC: creates or updates an Azure Catalyst inventory for the signed-in user. It creates (or reuses) a user-owned
-/// session (PUT /mcprestapi/sessions/{id}) and invokes it (POST /mcprestapi/sessions/{id}/invoke) on the Discovery
+/// session (PUT /mcprestapi/workspaces/{ws}/sessions/{id}) and invokes it (POST /mcprestapi/workspaces/{ws}/sessions/{id}/invoke) on the Discovery
 /// Service, forwarding the caller's bearer token unchanged. It does not upload or poll: it returns an azcopy
 /// command the user runs on their own machine to upload the file, and the IDs to check progress with the status tool.
 /// With 'text-only', it invokes an existing session with the message alone (inputType Text) and returns no upload command.
@@ -194,9 +194,7 @@ public sealed class CreateOrUpdateInventoryCommand(ILogger<CreateOrUpdateInvento
         string sessionId = requestedSessionId ?? DiscoveryServiceApi.NewSessionId();
         string createBody = DiscoveryServiceApi.WriteJson(w =>
         {
-            w.WriteStartObject("properties");
             w.WriteString("skillType", skillType);
-            w.WriteEndObject();
         });
         DiscoveryServiceApi.DsResponse create = await DiscoveryServiceApi.SendAsync(
             _logger, HttpMethod.Put, DiscoveryServiceApi.WorkspaceSessionUrl(baseUrl, workspaceId!, sessionId), token, createBody, clientRequestId, "create session", cancellationToken);

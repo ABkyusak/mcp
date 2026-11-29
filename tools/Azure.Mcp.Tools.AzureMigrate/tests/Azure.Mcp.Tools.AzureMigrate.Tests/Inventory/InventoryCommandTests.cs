@@ -502,10 +502,10 @@ public class InventoryCommandTests
     {
         const string json = """
             {"value":[
-              {"id":"inv-a","properties":{"skillType":"Discovery","sessionState":"InvocationSucceeded"}},
-              {"id":"inv-b","properties":{"skillType":"Discovery","sessionState":"Archived"}},
-              {"id":"bc-c","properties":{"skillType":"Unknown","sessionState":"InvocationSucceeded"}},
-              {"id":"inv-d","properties":{"skillType":"discovery","sessionState":"Invoking"}}
+              {"id":"inv-a","skillType":"Discovery","sessionState":"InvocationSucceeded"},
+              {"id":"inv-b","skillType":"Discovery","sessionState":"Archived"},
+              {"id":"bc-c","skillType":"Unknown","sessionState":"InvocationSucceeded"},
+              {"id":"inv-d","skillType":"discovery","sessionState":"Invoking"}
             ]}
             """;
 

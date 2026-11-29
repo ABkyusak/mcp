@@ -14,7 +14,7 @@ namespace Azure.Mcp.Tools.AzureMigrate.Commands.Inventory;
 
 /// <summary>
 /// POC: tracks an inventory operation (upload and transformation) on the Discovery Service
-/// (GET /mcprestapi/sessions/{id}/operationstatus/{operationId}), forwarding the caller's bearer token unchanged.
+/// (GET /mcprestapi/workspaces/{ws}/sessions/{id}/operationstatus/{operationId}), forwarding the caller's bearer token unchanged.
 /// Each call waits up to about <see cref="MaxWaitSeconds"/> seconds for the operation to complete before returning,
 /// so the agent can call it repeatedly with the same session and operation until it completes.
 /// </summary>
