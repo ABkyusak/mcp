@@ -582,10 +582,10 @@ public sealed class CreateOrUpdateInventoryCommand(ILogger<CreateOrUpdateInvento
             UploadCommand: null,
             UploadWindowMinutes: null,
             MaxFileSizeMegabytes: null,
-            Instructions: ReplyFormat.Reply(
-                "Applying your change to the inventory.",
-                "the change as the user asked for it, in their words; nothing needs to be uploaded.",
-                "the result follows here when it is applied.") +
+            Instructions:
+                "Write exactly one line now: the change in the user's words, then 'I'll post the result here when it's done.' " +
+                "For example: 'Adding the Windows 2025 server to your inventory. I'll post the result here when it's done.' " +
+                "Nothing else: no headline, no next step, and nothing about uploading, because nothing needs to be uploaded." +
                 " Right away, in this same reply, start tracking the inventory status with this workspaceId, sessionId and operationId. " +
                 TrackUntilDone);
 
