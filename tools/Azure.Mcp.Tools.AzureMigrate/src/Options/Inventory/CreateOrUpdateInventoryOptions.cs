@@ -50,7 +50,8 @@ public sealed class CreateOrUpdateInventoryOptions
     /// Gets or sets whether the update is driven by <see cref="Message"/> alone, without uploading a file.
     /// </summary>
     [Option(Description = "Set true to update an existing inventory from 'message' alone, without uploading a file: a correction such as " +
-        "'set server web-01's OS to Windows Server 2025', guidance such as 'memory is in GB', or a question about the inventory. " +
-        "Requires 'workspace-id', 'session-id' and 'message'. Leave false when the user provides a new or edited file.")]
+        "'set server web-01's OS to Windows Server 2025', adding a server the user describes, guidance such as 'memory is in GB', " +
+        "or a question about the inventory. Requires 'message'; pass 'workspace-id' and 'session-id' from an earlier result in " +
+        "this chat, or omit both in a new chat to ask the user which workspace to change. Leave false when the user provides a new or edited file.")]
     public bool TextOnly { get; set; }
 }

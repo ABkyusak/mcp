@@ -40,11 +40,22 @@ public class InventoryCommandTests
 
     [Theory]
     [InlineData(false, null, null, false)]
-    [InlineData(true, "inv-1", "memory is in GB", false)]
-    [InlineData(true, null, "memory is in GB", true)]
-    [InlineData(true, "inv-1", null, true)]
-    public void ValidateTextOnly_RequiresSessionAndMessage(bool textOnly, string? sessionId, string? message, bool expectError) =>
-        Assert.Equal(expectError, CreateOrUpdateInventoryCommand.ValidateTextOnly(textOnly, sessionId, message) is not null);
+    [InlineData(true, "inventory-29nov-409", "memory is in GB", false)]
+    [InlineData(true, null, "add WS2025-01", false)]
+    [InlineData(true, "new", "add WS2025-01", true)]
+    [InlineData(true, "inventory-29nov-409", null, true)]
+    public void ValidateTextOnly_RequiresMessageAndExistingWorkspace(bool textOnly, string? workspaceArg, string? message, bool expectError) =>
+        Assert.Equal(expectError, CreateOrUpdateInventoryCommand.ValidateTextOnly(textOnly, workspaceArg, message) is not null);
+
+    [Theory]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    public void ChooseInstructions_OffersNewWorkspaceOnlyForFiles(bool textOnly, bool expectNewOption)
+    {
+        string text = CreateOrUpdateInventoryCommand.ChooseInstructions(othersOnly: false, hasCurrent: true, textOnly);
+        Assert.Equal(expectNewOption, text.Contains("a last option 'Create a new workspace'"));
+        Assert.Equal(expectNewOption, text.Contains("'workspace-id' 'new'"));
+    }
 
     [Fact]
     public void TextOnlyResult_HasNoUploadCommand()

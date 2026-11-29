@@ -36,8 +36,10 @@ namespace Azure.Mcp.Tools.AzureMigrate.Commands.Inventory;
         "to Windows Server 2025' or 'memory is in GB'; or wants to start again after a failed or expired inventory. " +
         "How: before calling it, write nothing to the user; do not ask them to attach or send the file in the chat. Omit 'session-id' for a new " +
                 "inventory; pass the 'workspaceId' and 'sessionId' from an earlier result to update that inventory (for a new file the user " +
-                "is first asked whether to continue in that workspace, pick another or create one). For a text change, pass " +
-        "'workspace-id', 'session-id', 'message' with the user's request as written, and 'text-only' true. Omit 'workspace-id' for a " +
+                "is first asked whether to continue in that workspace, pick another or create one). For a text change (adding, removing " +
+                "or correcting servers in words), pass 'message' with the user's request as written and 'text-only' true, plus " +
+                "'workspace-id' and 'session-id' from an earlier result in this chat; in a new chat omit both, and the user is first " +
+                "asked which workspace to change. Never use a file call for a text change. Omit 'workspace-id' for a " +
         "new inventory unless the user asked for a new workspace ('new') or to switch workspace ('choose'). Inventories live in " +
         "workspaces that everyone in the user's organization can see. " +
         "Returns: 'resultType', 'workspaceId', 'sessionId', 'operationId', 'instructions' and, for a file, 'uploadCommand' (an azcopy command the user runs on " +
@@ -90,12 +92,12 @@ public sealed class CreateOrUpdateInventoryCommand(ILogger<CreateOrUpdateInvento
         }
 
         string? message = string.IsNullOrWhiteSpace(options.Message) ? null : options.Message.Trim();
-        if (ValidateTextOnly(options.TextOnly, requestedSessionId, message) is { } textOnlyError)
+        string? workspaceArg = string.IsNullOrWhiteSpace(options.WorkspaceId) ? null : options.WorkspaceId.Trim().ToLowerInvariant();
+        if (ValidateTextOnly(options.TextOnly, workspaceArg, message) is { } textOnlyError)
         {
             return Fail("validation", requestedSessionId, null, null, textOnlyError);
         }
 
-        string? workspaceArg = string.IsNullOrWhiteSpace(options.WorkspaceId) ? null : options.WorkspaceId.Trim().ToLowerInvariant();
         if (ValidateWorkspace(workspaceArg, requestedSessionId) is { } workspaceError)
         {
             return Fail("validation", requestedSessionId, null, null, workspaceError);
@@ -108,7 +110,7 @@ public sealed class CreateOrUpdateInventoryCommand(ILogger<CreateOrUpdateInvento
         }
 
         string clientRequestId = Guid.NewGuid().ToString();
-        if (options.TextOnly)
+        if (options.TextOnly && requestedSessionId is not null)
         {
             return await RunTextOnlyAsync(baseUrl, workspaceArg!, requestedSessionId!, message!, token, clientRequestId, cancellationToken);
         }
@@ -136,7 +138,7 @@ public sealed class CreateOrUpdateInventoryCommand(ILogger<CreateOrUpdateInvento
                 // In a new chat (no workspace passed) the user's latest workspace is offered as the one to continue in.
                 bool hasCurrent = workspaceArg is null ? choices[0].IsCreatedBy(upn) : workspaceArg != ChooseWorkspace && choices[0].Id == workspaceArg;
                 return ChooseResult(choices, upn, othersOnly: !live.Any(w => w.IsCreatedBy(upn)), clientRequestId,
-                    hasCurrent ? choices[0].Id : null, live);
+                    hasCurrent ? choices[0].Id : null, live, options.TextOnly);
             }
         }
 
@@ -163,6 +165,12 @@ public sealed class CreateOrUpdateInventoryCommand(ILogger<CreateOrUpdateInvento
             }
 
             workspaceId = info.Id;
+        }
+
+        if (options.TextOnly && workspaceId is null)
+        {
+            return Fail("validation", null, clientRequestId, null, "There is no existing inventory to apply the text change to.",
+                instructions: NoInventoryForTextInstructions);
         }
 
         // Step 2: create or join the workspace. It runs on every call so a workspace deleted meanwhile is caught here.
@@ -217,6 +225,30 @@ public sealed class CreateOrUpdateInventoryCommand(ILogger<CreateOrUpdateInvento
         else
         {
             reusedSession = create.Status == (int)HttpStatusCode.OK;
+        }
+
+        // A text change in a new chat: the workspace was chosen above and its active session is updated with the message alone.
+        // A session created just now has no completed import, so the Discovery Service refuses it with 400.
+        if (options.TextOnly)
+        {
+            DiscoveryServiceApi.DsResponse textInvoke = await DiscoveryServiceApi.SendAsync(
+                _logger, HttpMethod.Post, DiscoveryServiceApi.WorkspaceInvokeUrl(baseUrl, workspaceId!, sessionId), token,
+                BuildInvokeBody(message, textOnly: true), clientRequestId, "invoke session", cancellationToken);
+            if (textInvoke.Status is not (>= 200 and < 300))
+            {
+                return InvokeFailure(workspaceId!, sessionId, clientRequestId, textInvoke, textOnly: true);
+            }
+
+            string? textOperationId = DiscoveryServiceApi.ReadValue(textInvoke.Body, "operationId");
+            _logger.LogInformation(
+                "AzureMigrate inventory: workspace {WorkspaceId} session {SessionId} (reused {Reused}) invoked with text only (operation {OperationId}, request {RequestId}).",
+                workspaceId, sessionId, reusedSession, textOperationId, clientRequestId);
+            return TextOnlyResult(sessionId, textOperationId, clientRequestId, textInvoke.Status) with
+            {
+                WorkspaceId = workspaceId,
+                WorkspaceName = await WorkspaceNameAsync(baseUrl, token, workspaceId!, clientRequestId, cancellationToken),
+                SharedWorkspace = sharedWorkspace,
+            };
         }
 
         // Step 4: invoke it with blob input; the response carries the write-only upload SAS URL.
@@ -381,10 +413,10 @@ public sealed class CreateOrUpdateInventoryCommand(ILogger<CreateOrUpdateInvento
     /// </summary>
     internal static CreateOrUpdateInventoryCommandResult ChooseResult(
         IReadOnlyList<DiscoveryServiceApi.WorkspaceInfo> choices, string? upn, bool othersOnly, string clientRequestId, string? currentId = null,
-        IReadOnlyList<DiscoveryServiceApi.WorkspaceInfo>? all = null)
+        IReadOnlyList<DiscoveryServiceApi.WorkspaceInfo>? all = null, bool textOnly = false)
     {
         Dictionary<string, string> names = ChoiceNames(all ?? choices);
-        return new(true, null, null, (int)HttpStatusCode.OK, null, false, null, clientRequestId, null, null, null, ChooseInstructions(othersOnly, currentId is not null))
+        return new(true, null, null, (int)HttpStatusCode.OK, null, false, null, clientRequestId, null, null, null, ChooseInstructions(othersOnly, currentId is not null, textOnly))
         {
             ResultType = ChooseWorkspaceResult,
             WorkspaceChoices = [.. choices.Select(w => new WorkspaceChoice(
@@ -416,7 +448,7 @@ public sealed class CreateOrUpdateInventoryCommand(ILogger<CreateOrUpdateInvento
         return names;
     }
 
-    internal static string ChooseInstructions(bool othersOnly, bool hasCurrent = false) =>
+    internal static string ChooseInstructions(bool othersOnly, bool hasCurrent = false, bool textOnly = false) =>
         "Nothing has started yet. " +
         (hasCurrent
             ? "The first workspaceChoices entry (isCurrent true) is the workspace to continue in: the one this chat already uses, or the user's latest one; the others are the user's other workspaces, newest first. "
@@ -429,11 +461,15 @@ public sealed class CreateOrUpdateInventoryCommand(ILogger<CreateOrUpdateInvento
         (hasCurrent ? "'Continue in <name>' for the isCurrent entry and " : string.Empty) +
         "'<name> (created <createdOn>)'" +
         (hasCurrent ? " for the others" : string.Empty) +
-        ", adding ', created by someone else' when createdByYou is false, and a last option 'Create a new workspace'. " +
+        ", adding ', created by someone else' when createdByYou is false" +
+        (textOnly
+            ? " (no 'Create a new workspace' option: a text change needs an existing inventory). "
+            : ", and a last option 'Create a new workspace'. ") +
         "If you have no question tool, list them as numbered options and wait for the answer. Then call this tool again with the " +
         "same inputs, 'workspace-id' set to the chosen entry's workspaceId and 'workspace-confirmed' true (also 'confirm-shared' " +
-        "true when that entry's createdByYou is false), or 'workspace-id' 'new' for a new workspace. Keep 'session-id' only if " +
-        "they chose the isCurrent entry; otherwise omit it. Do not show workspace IDs.";
+        "true when that entry's createdByYou is false)" +
+        (textOnly ? string.Empty : ", or 'workspace-id' 'new' for a new workspace") +
+        ". Keep 'session-id' only if they chose the isCurrent entry; otherwise omit it. Do not show workspace IDs.";
 
     /// <summary>Returns the result asking the user to confirm updating a workspace someone else created.</summary>
     internal static CreateOrUpdateInventoryCommandResult ConfirmSharedResult(string workspaceId, string? sessionId, string clientRequestId)
@@ -610,11 +646,18 @@ public sealed class CreateOrUpdateInventoryCommand(ILogger<CreateOrUpdateInvento
     }
 
     /// <summary>Returns the validation error for a text-only update, or null when the options are valid.</summary>
-    internal static string? ValidateTextOnly(bool textOnly, string? sessionId, string? message) =>
+    /// <remarks>Without 'session-id' (a new chat) the user is asked which workspace to change, and its active session is used.
+    /// A new workspace has no inventory to change, so 'new' is refused.</remarks>
+    internal static string? ValidateTextOnly(bool textOnly, string? workspaceArg, string? message) =>
         !textOnly ? null
-        : sessionId is null ? "'session-id' is required for a text-only update: it updates an inventory created earlier in the conversation."
         : message is null ? "'message' is required for a text-only update."
+        : workspaceArg == NewWorkspace ? "A text-only update changes an existing inventory; a new workspace needs the inventory file first."
         : null;
+
+    /// <summary>Instructions when a text change has no existing inventory to apply to.</summary>
+    internal static readonly string NoInventoryForTextInstructions = ReplyFormat.Failure(
+        "You don't have an inventory to change yet.",
+        "upload the inventory file first, then ask for the change again.");
 
     /// <summary>Returns the invoke body: {"inputType":"Text","message"} for text only, else {} or {"message"} for blob input.</summary>
     internal static string BuildInvokeBody(string? message, bool textOnly) =>
