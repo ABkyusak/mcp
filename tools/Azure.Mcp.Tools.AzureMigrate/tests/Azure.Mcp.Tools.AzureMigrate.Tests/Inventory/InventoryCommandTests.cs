@@ -80,8 +80,8 @@ public class InventoryCommandTests
     }
 
     [Theory]
-    [InlineData("inventory-29nov-a3f", "Inventory 29 Nov")]
-    [InlineData("inventory-1jan-0b9", "Inventory 1 Jan")]
+    [InlineData("inventory-29nov-a3f", "Workspace 29 Nov")]
+    [InlineData("inventory-1jan-0b9", "Workspace 1 Jan")]
     [InlineData("inventory-29xyz-a3f", "inventory-29xyz-a3f")]
     [InlineData("team-ws", "team-ws")]
     public void WorkspaceDisplayName_DecodesGeneratedIds(string id, string expected) =>
@@ -93,7 +93,7 @@ public class InventoryCommandTests
         string id = DiscoveryServiceApi.NewWorkspaceId(new DateTimeOffset(2026, 11, 29, 0, 0, 0, TimeSpan.Zero));
 
         Assert.True(DiscoveryServiceApi.IsValidWorkspaceId(id));
-        Assert.Equal("Inventory 29 Nov", DiscoveryServiceApi.WorkspaceDisplayName(id));
+        Assert.Equal("Workspace 29 Nov", DiscoveryServiceApi.WorkspaceDisplayName(id));
     }
 
     [Theory]
@@ -168,7 +168,7 @@ public class InventoryCommandTests
         Assert.Null(r.SessionId);
         Assert.Equal("chooseWorkspace", r.ResultType);
         Assert.Equal(2, r.WorkspaceChoices!.Count);
-        Assert.Equal("Inventory 29 Nov", r.WorkspaceChoices[0].Name);
+        Assert.Equal("Workspace 29 Nov", r.WorkspaceChoices[0].Name);
         Assert.Equal("29 Nov 2026", r.WorkspaceChoices[0].CreatedOn);
         Assert.True(r.WorkspaceChoices[0].CreatedByYou);
         Assert.False(r.WorkspaceChoices[1].CreatedByYou);
@@ -187,7 +187,7 @@ public class InventoryCommandTests
 
         var r = CreateOrUpdateInventoryCommand.ChooseResult(choices, "alice@contoso.com", othersOnly: false, "req");
 
-        Assert.Equal(["Inventory 29 Nov #2", "Inventory 29 Nov", "Inventory 28 Nov"], r.WorkspaceChoices!.Select(c => c.Name));
+        Assert.Equal(["Workspace 29 Nov #2", "Workspace 29 Nov", "Workspace 28 Nov"], r.WorkspaceChoices!.Select(c => c.Name));
     }
 
     [Fact]
@@ -234,7 +234,7 @@ public class InventoryCommandTests
         Assert.True(r.Success);
         Assert.Equal("confirmSharedUpdate", r.ResultType);
         Assert.True(r.SharedWorkspace);
-        Assert.Contains("Update Inventory 29 Nov", r.Instructions);
+        Assert.Contains("Update Workspace 29 Nov", r.Instructions);
         Assert.DoesNotContain("(a3f)", r.Instructions);
     }
 

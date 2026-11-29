@@ -376,7 +376,7 @@ public sealed class CreateOrUpdateInventoryCommand(ILogger<CreateOrUpdateInvento
 
     /// <summary>
     /// Returns a unique name per workspace. Workspaces created on the same day share a display name,
-    /// so later ones are numbered in creation order: 'Inventory 29 Nov', 'Inventory 29 Nov #2'.
+    /// so later ones are numbered in creation order: 'Workspace 29 Nov', 'Workspace 29 Nov #2'.
     /// </summary>
     internal static Dictionary<string, string> ChoiceNames(IReadOnlyList<DiscoveryServiceApi.WorkspaceInfo> choices)
     {
@@ -402,7 +402,7 @@ public sealed class CreateOrUpdateInventoryCommand(ILogger<CreateOrUpdateInvento
             ? "The user has no inventory workspace of their own, but others in their organization already created the ones in workspaceChoices. "
             : "The user's inventory workspaces are in workspaceChoices, newest first. ") +
         "Write nothing else first. Ask the user with your question tool, as one single-choice question " +
-        (hasCurrent ? "'Where should I add this inventory?'" : "'Which workspace should I use for this inventory?'") +
+        (hasCurrent ? "'Which workspace should I use?'" : "'Which workspace should I use for this inventory?'") +
         ", with one option per workspaceChoices entry labelled " +
         (hasCurrent ? "'Continue in <name>' for the isCurrent entry and " : string.Empty) +
         "'<name> (created <createdOn>)'" +
