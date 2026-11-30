@@ -422,7 +422,7 @@ public sealed class CreateOrUpdateInventoryCommand(ILogger<CreateOrUpdateInvento
             WorkspaceChoices = [.. choices.Select(w => new WorkspaceChoice(
                 w.Id,
                 names.TryGetValue(w.Id, out string? n) ? n : DiscoveryServiceApi.WorkspaceDisplayName(w.Id),
-                w.CreationTime?.ToString("d MMM yyyy", CultureInfo.InvariantCulture),
+                w.CreationTime?.ToString("MMM d, yyyy", CultureInfo.InvariantCulture),
                 w.IsCreatedBy(upn),
                 w.Id == currentId))],
         };
@@ -430,7 +430,7 @@ public sealed class CreateOrUpdateInventoryCommand(ILogger<CreateOrUpdateInvento
 
     /// <summary>
     /// Returns a unique name per workspace. Workspaces created on the same day share a display name,
-    /// so later ones are numbered in creation order: 'Workspace 29 Nov', 'Workspace 29 Nov #2'.
+    /// so later ones are numbered in creation order: 'Migration workspace – Nov 29, 2026', 'Migration workspace – Nov 29, 2026 (2)'.
     /// </summary>
     internal static Dictionary<string, string> ChoiceNames(IReadOnlyList<DiscoveryServiceApi.WorkspaceInfo> choices)
     {
@@ -441,7 +441,7 @@ public sealed class CreateOrUpdateInventoryCommand(ILogger<CreateOrUpdateInvento
             foreach (var w in group.OrderBy(w => w.CreationTime ?? DateTimeOffset.MinValue).ThenBy(w => w.Id, StringComparer.Ordinal))
             {
                 n++;
-                names[w.Id] = n == 1 ? group.Key : $"{group.Key} #{n}";
+                names[w.Id] = n == 1 ? group.Key : $"{group.Key} ({n})";
             }
         }
 

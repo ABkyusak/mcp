@@ -11,35 +11,37 @@ namespace Azure.Mcp.Tools.AzureMigrate.Services;
 public interface IHaSessionService
 {
     /// <summary>
-    /// Creates the caller's HA session, invokes it and uploads the HA input mini zip (see <see cref="HaInputPackage"/>) to the
-    /// write-only SAS URL the invoke returns.
+    /// Creates the caller's HA session in the workspace <paramref name="workspaceId"/>, invokes it and uploads the HA input mini zip
+    /// (see <see cref="HaInputPackage"/>) to the write-only SAS URL the invoke returns. When <paramref name="workspaceId"/> is null
+    /// (the inventory came from a SAS URL, not a workspace), a new workspace is created for the business case; the result's
+    /// <see cref="HaSessionResult.WorkspaceId"/> is the workspace used.
     /// </summary>
-    Task<HaSessionResult> StartAsync(string token, HaInput input, CancellationToken cancellationToken);
+    Task<HaSessionResult> StartAsync(string token, HaInput input, string? workspaceId, CancellationToken cancellationToken);
 
     /// <summary>
     /// Like <see cref="StartAsync"/>, but in the session <paramref name="sessionId"/>, which the business case derives from its
-    /// assessment operation so that repeated calls address the same session. When the caller already has another active session
+    /// assessment operation so that repeated calls address the same session. When the workspace already has another active session
     /// of the skill type (HTTP 409), the run continues in that session instead, as <see cref="StartAsync"/> does; while that session
     /// still runs an earlier invocation, it is not invoked and the result's failed step is 'sessionBusy'.
     /// </summary>
-    Task<HaSessionResult> StartInSessionAsync(string token, HaInput input, string sessionId, CancellationToken cancellationToken);
+    Task<HaSessionResult> StartInSessionAsync(string token, HaInput input, string? workspaceId, string sessionId, CancellationToken cancellationToken);
 
     /// <summary>
-    /// Reads the status of an HA operation (GET /mcprestapi/sessions/{id}/operationstatus/{operationId}) once.
+    /// Reads the status of an HA operation (GET /mcprestapi/workspaces/{ws}/sessions/{id}/operationstatus/{operationId}) once.
     /// </summary>
-    Task<HaOperationStatus> GetOperationStatusAsync(string token, string sessionId, Guid operationId, CancellationToken cancellationToken);
+    Task<HaOperationStatus> GetOperationStatusAsync(string token, string workspaceId, string sessionId, Guid operationId, CancellationToken cancellationToken);
 
     /// <summary>
-    /// Exports the session output (POST /mcprestapi/sessions/{id}/export) and returns its read SAS URL; for a business case session
-    /// this is the ROI.md report (the 'external' artifacts).
+    /// Exports the session output (POST /mcprestapi/workspaces/{ws}/sessions/{id}/export) and returns its read SAS URL; for a
+    /// business case session this is the ROI.md report (the 'external' artifacts).
     /// </summary>
-    Task<InventoryExportResult> ExportAsync(string token, string sessionId, CancellationToken cancellationToken);
+    Task<InventoryExportResult> ExportAsync(string token, string workspaceId, string sessionId, CancellationToken cancellationToken);
 
     /// <summary>
     /// Exports the session's 'internal' artifacts and returns the read SAS URL of their ZIP; for a business case session this is
     /// the full set of business case artifacts.
     /// </summary>
-    Task<InventoryExportResult> ExportArtifactsAsync(string token, string sessionId, CancellationToken cancellationToken);
+    Task<InventoryExportResult> ExportArtifactsAsync(string token, string workspaceId, string sessionId, CancellationToken cancellationToken);
 
     /// <summary>
     /// Downloads the exported report (ROI.md) from its read SAS URL and returns its Markdown, or null when it cannot be read or is
@@ -72,7 +74,8 @@ public sealed record HaOperationStatus(
     int? RetryAfterSeconds);
 
 /// <summary>
-/// Result of starting the HA session. <see cref="FailedStep"/> is null on success.
+/// Result of starting the HA session. <see cref="FailedStep"/> is null on success. <see cref="WorkspaceId"/> is the workspace of
+/// the session, set once it is known.
 /// </summary>
 public sealed record HaSessionResult(
     string? FailedStep,
@@ -81,4 +84,5 @@ public sealed record HaSessionResult(
     bool ReusedExistingSession,
     string? OperationId,
     string? ClientRequestId,
-    string? Error);
+    string? Error,
+    string? WorkspaceId = null);

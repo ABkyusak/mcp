@@ -31,6 +31,8 @@ public class BusinessCaseCommandTests
     private readonly IHaSessionService _ha = Substitute.For<IHaSessionService>();
     private readonly IInventoryExportService _export = Substitute.For<IInventoryExportService>();
 
+    private const string Ws = "inventory-29nov-a3f";
+
     private const string InventoryOperationId = "bfc64d32-959a-4fb0-ade0-a49f7580e496";
 
     private const string WarningsResult =
@@ -40,8 +42,8 @@ public class BusinessCaseCommandTests
 
     public BusinessCaseCommandTests()
     {
-        _ha.ExportArtifactsAsync(default!, default!, default).ReturnsForAnyArgs(new InventoryExportResult(404, null, "none"));
-        _export.GetOperationAsync(default!, default, default!, default).ReturnsForAnyArgs(
+        _ha.ExportArtifactsAsync(default!, default!, default!, default).ReturnsForAnyArgs(new InventoryExportResult(404, null, "none"));
+        _export.GetOperationAsync(default!, default!, default, default!, default).ReturnsForAnyArgs(
             new InventoryOperationResult(200, "Succeeded", "Inventory ready: 12 servers. No issues were found."));
     }
 
@@ -112,27 +114,28 @@ public class BusinessCaseCommandTests
     [Fact]
     public async Task Create_WithSessionIdAndNoSas_ExportsTheInventoryAndUsesItsLink()
     {
-        _export.ExportOfflineAsync("inv-1", "token", Arg.Any<CancellationToken>()).Returns(new InventoryExportResult(200, SasUri, null));
+        _export.ExportOfflineAsync(Ws, "inv-1", "token", Arg.Any<CancellationToken>()).Returns(new InventoryExportResult(200, SasUri, null));
         _create.CreateAssessmentAsync(default!, default!, TestContext.Current.CancellationToken).ReturnsForAnyArgs(
             new AssessmentOperation(202, _asOperationId, "Running", null, 10, null, null));
 
         var result = await CreateCommand().RunAsync(
-            new() { AssessmentName = "bc-1", TargetRegion = "eastus", SessionId = "inv-1", InventoryOperationId = InventoryOperationId }, TestContext.Current.CancellationToken);
+            new() { AssessmentName = "bc-1", TargetRegion = "eastus", SessionId = "inv-1", WorkspaceId = Ws, InventoryOperationId = InventoryOperationId }, TestContext.Current.CancellationToken);
 
         Assert.True(result.Success);
         Assert.Equal("Running", result.Status);
         Assert.Equal(SasUri, result.NextStatusParameters!.InventorySasUri);
         Assert.Contains("a fresh export of the user's inventory session 'inv-1'", result.Instructions);
+        Assert.Equal(Ws, result.NextStatusParameters.WorkspaceId);
         await _create.Received(1).CreateAssessmentAsync(Arg.Is<AssessmentRequest>(r => r.InventorySasUri == SasUri), "token", Arg.Any<CancellationToken>());
     }
 
     [Fact]
     public async Task Create_ExportFails_ReturnsFailedWithoutCallingTheAssessment()
     {
-        _export.ExportOfflineAsync("inv-1", "token", Arg.Any<CancellationToken>()).Returns(new InventoryExportResult(400, null, "SessionState"));
+        _export.ExportOfflineAsync(Ws, "inv-1", "token", Arg.Any<CancellationToken>()).Returns(new InventoryExportResult(400, null, "SessionState"));
 
         var result = await CreateCommand().RunAsync(
-            new() { AssessmentName = "bc-1", TargetRegion = "eastus", SessionId = "inv-1", InventoryOperationId = InventoryOperationId }, TestContext.Current.CancellationToken);
+            new() { AssessmentName = "bc-1", TargetRegion = "eastus", SessionId = "inv-1", WorkspaceId = Ws, InventoryOperationId = InventoryOperationId }, TestContext.Current.CancellationToken);
 
         Assert.Equal("Failed", result.Status);
         Assert.Contains("SessionState", result.ErrorMessage);
@@ -143,11 +146,11 @@ public class BusinessCaseCommandTests
     [Fact]
     public async Task Create_InventoryHasWarnings_AsksToFixOrContinueWithoutExportingOrCreating()
     {
-        _export.GetOperationAsync("inv-1", Guid.Parse(InventoryOperationId), "token", Arg.Any<CancellationToken>())
+        _export.GetOperationAsync(Ws, "inv-1", Guid.Parse(InventoryOperationId), "token", Arg.Any<CancellationToken>())
             .Returns(new InventoryOperationResult(200, "Succeeded", WarningsResult));
 
         var result = await CreateCommand().RunAsync(
-            new() { AssessmentName = "bc-1", TargetRegion = "eastus", SessionId = "inv-1", InventoryOperationId = InventoryOperationId },
+            new() { AssessmentName = "bc-1", TargetRegion = "eastus", SessionId = "inv-1", WorkspaceId = Ws, InventoryOperationId = InventoryOperationId },
             TestContext.Current.CancellationToken);
 
         Assert.True(result.Success);
@@ -155,24 +158,24 @@ public class BusinessCaseCommandTests
         Assert.Null(result.NextStatusParameters);
         Assert.Equal("1 server has a missing or invalid CPU core count; 2 servers have missing or invalid memory sizes.", result.Result);
         Assert.Contains("'Fix first' and 'Continue anyway'", result.Instructions);
-        await _export.DidNotReceiveWithAnyArgs().ExportOfflineAsync(default!, default!, TestContext.Current.CancellationToken);
+        await _export.DidNotReceiveWithAnyArgs().ExportOfflineAsync(default!, default!, default!, TestContext.Current.CancellationToken);
         await _create.DidNotReceiveWithAnyArgs().CreateAssessmentAsync(default!, default!, TestContext.Current.CancellationToken);
     }
 
     [Fact]
     public async Task Create_InventoryHasWarningsAndUserContinues_CreatesWithoutCheckingTheInventory()
     {
-        _export.GetOperationAsync(default!, default, default!, TestContext.Current.CancellationToken).ReturnsForAnyArgs(new InventoryOperationResult(200, "Succeeded", WarningsResult));
-        _export.ExportOfflineAsync("inv-1", "token", Arg.Any<CancellationToken>()).Returns(new InventoryExportResult(200, SasUri, null));
+        _export.GetOperationAsync(default!, default!, default, default!, TestContext.Current.CancellationToken).ReturnsForAnyArgs(new InventoryOperationResult(200, "Succeeded", WarningsResult));
+        _export.ExportOfflineAsync(Ws, "inv-1", "token", Arg.Any<CancellationToken>()).Returns(new InventoryExportResult(200, SasUri, null));
         _create.CreateAssessmentAsync(default!, default!, TestContext.Current.CancellationToken).ReturnsForAnyArgs(
             new AssessmentOperation(202, _asOperationId, "Running", null, 10, null, null));
 
         var result = await CreateCommand().RunAsync(
-            new() { AssessmentName = "bc-1", TargetRegion = "eastus", SessionId = "inv-1", InventoryOperationId = InventoryOperationId, ContinueWithIssues = true },
+            new() { AssessmentName = "bc-1", TargetRegion = "eastus", SessionId = "inv-1", WorkspaceId = Ws, InventoryOperationId = InventoryOperationId, ContinueWithIssues = true },
             TestContext.Current.CancellationToken);
 
         Assert.Equal("Running", result.Status);
-        await _export.DidNotReceiveWithAnyArgs().GetOperationAsync(default!, default, default!, TestContext.Current.CancellationToken);
+        await _export.DidNotReceiveWithAnyArgs().GetOperationAsync(default!, default!, default, default!, TestContext.Current.CancellationToken);
     }
 
     [Theory]
@@ -181,12 +184,51 @@ public class BusinessCaseCommandTests
     public async Task Create_SessionIdWithoutValidOperationId_IsInvalid(string? operationId)
     {
         var result = await CreateCommand().RunAsync(
-            new() { AssessmentName = "bc-1", TargetRegion = "eastus", SessionId = "inv-1", InventoryOperationId = operationId },
+            new() { AssessmentName = "bc-1", TargetRegion = "eastus", SessionId = "inv-1", WorkspaceId = Ws, InventoryOperationId = operationId },
             TestContext.Current.CancellationToken);
 
         Assert.False(result.Success);
         Assert.Contains("'inventory-operation-id' is required with 'session-id'", result.Error);
-        await _export.DidNotReceiveWithAnyArgs().ExportOfflineAsync(default!, default!, TestContext.Current.CancellationToken);
+        await _export.DidNotReceiveWithAnyArgs().ExportOfflineAsync(default!, default!, default!, TestContext.Current.CancellationToken);
+    }
+
+    [Fact]
+    public async Task Create_SessionIdWithoutWorkspaceId_IsInvalid()
+    {
+        var result = await CreateCommand().RunAsync(
+            new() { AssessmentName = "bc-1", TargetRegion = "eastus", SessionId = "inv-1", InventoryOperationId = InventoryOperationId },
+            TestContext.Current.CancellationToken);
+
+        Assert.False(result.Success);
+        Assert.Contains("'workspace-id' is required with 'session-id'", result.Error);
+        await _export.DidNotReceiveWithAnyArgs().ExportOfflineAsync(default!, default!, default!, TestContext.Current.CancellationToken);
+    }
+
+    [Fact]
+    public async Task Status_DsSessionWithoutWorkspaceId_IsInvalid()
+    {
+        var result = await StatusCommand().RunAsync(
+            StatusOptions(o => { o.WorkspaceId = null; o.DsSessionId = "bc-0123456789abcdef"; o.DsOperationId = Guid.NewGuid().ToString(); }),
+            TestContext.Current.CancellationToken);
+
+        Assert.False(result.Success);
+        Assert.Contains("'workspace-id' is required with 'ds-session-id'", result.Error);
+        await _ha.DidNotReceiveWithAnyArgs().GetOperationStatusAsync(default!, default!, default!, default, TestContext.Current.CancellationToken);
+    }
+
+    [Fact]
+    public async Task Status_FinalStageStartedInNewWorkspace_CarriesItInNextStatusParameters()
+    {
+        AssessmentSucceeded();
+        Evaluations(new EvaluationResult(200, "Succeeded", TcoUri, null, null, null), new EvaluationResult(200, "Succeeded", HaUri, null, null, null));
+        _ha.StartInSessionAsync(default!, default!, default!, default!, TestContext.Current.CancellationToken).ReturnsForAnyArgs(
+            new HaSessionResult(null, 202, "bc-x", false, Guid.NewGuid().ToString("D"), "req", null, "inventory-1dec-b2c"));
+
+        var result = await StatusCommand().RunAsync(StatusOptions(o => o.WorkspaceId = null), TestContext.Current.CancellationToken);
+
+        Assert.Equal("inventory-1dec-b2c", result.NextStatusParameters!.WorkspaceId);
+        Assert.Equal("inventory-1dec-b2c", result.WorkspaceId);
+        await _ha.Received(1).StartInSessionAsync("token", Arg.Any<HaInput>(), Arg.Is<string>(w => w == null), Arg.Any<string>(), Arg.Any<CancellationToken>());
     }
 
     [Theory]
@@ -225,7 +267,7 @@ public class BusinessCaseCommandTests
         Evaluations(new EvaluationResult(200, "Succeeded", TcoUri, null, null, null), new EvaluationResult(200, "Succeeded", HaUri, null, null, null));
         string sessionId = GetBusinessCaseStatusCommand.SessionIdFor(_asOperationId);
         string dsOperationId = Guid.NewGuid().ToString("D");
-        _ha.StartInSessionAsync(default!, default!, default!, TestContext.Current.CancellationToken).ReturnsForAnyArgs(
+        _ha.StartInSessionAsync(default!, default!, default!, default!, TestContext.Current.CancellationToken).ReturnsForAnyArgs(
             new HaSessionResult(null, 202, sessionId, false, dsOperationId, "req", null));
 
         var result = await StatusCommand().RunAsync(StatusOptions(o => o.NetworkCostPercentage = 7), TestContext.Current.CancellationToken);
@@ -239,7 +281,7 @@ public class BusinessCaseCommandTests
         await _evaluation.Received(1).GetOnPremTcoAsync("token", OutputUri, SasUri, Arg.Any<CancellationToken>());
         await _evaluation.Received(1).EvaluateHaAsync("token", OutputUri, TcoUri, Arg.Is<BusinessCaseHaSettings>(s => s.NetworkCostPercentage == 7),
             Arg.Any<CancellationToken>());
-        await _ha.Received(1).StartInSessionAsync("token", new HaInput(SasUri, OutputUri, TcoUri, HaUri), sessionId, Arg.Any<CancellationToken>());
+        await _ha.Received(1).StartInSessionAsync("token", new HaInput(SasUri, OutputUri, TcoUri, HaUri), Ws, sessionId, Arg.Any<CancellationToken>());
     }
 
     [Theory]
@@ -264,7 +306,7 @@ public class BusinessCaseCommandTests
     {
         AssessmentSucceeded();
         Evaluations(new EvaluationResult(200, "Succeeded", TcoUri, null, null, null), new EvaluationResult(200, "Succeeded", HaUri, null, null, null));
-        _ha.StartInSessionAsync(default!, default!, default!, TestContext.Current.CancellationToken).ReturnsForAnyArgs(
+        _ha.StartInSessionAsync(default!, default!, default!, default!, TestContext.Current.CancellationToken).ReturnsForAnyArgs(
             new HaSessionResult("createSession", 409, "bc-x", false, null, "req", "ActiveSessionAlreadyExists"));
 
         var result = await StatusCommand().RunAsync(StatusOptions(), TestContext.Current.CancellationToken);
@@ -281,7 +323,7 @@ public class BusinessCaseCommandTests
     {
         AssessmentSucceeded();
         Evaluations(new EvaluationResult(200, "Succeeded", TcoUri, null, null, null), new EvaluationResult(200, "Succeeded", HaUri, null, null, null));
-        _ha.StartInSessionAsync(default!, default!, default!, TestContext.Current.CancellationToken).ReturnsForAnyArgs(
+        _ha.StartInSessionAsync(default!, default!, default!, default!, TestContext.Current.CancellationToken).ReturnsForAnyArgs(
             new HaSessionResult(failedStep, httpStatus, "bc-earlier", true, null, "req", error));
 
         var result = await StatusCommand().RunAsync(StatusOptions(), TestContext.Current.CancellationToken);
@@ -298,7 +340,7 @@ public class BusinessCaseCommandTests
         AssessmentSucceeded();
         Evaluations(new EvaluationResult(200, "Succeeded", TcoUri, null, null, null), new EvaluationResult(200, "Succeeded", HaUri, null, null, null));
         string dsOperationId = Guid.NewGuid().ToString("D");
-        _ha.StartInSessionAsync(default!, default!, default!, TestContext.Current.CancellationToken).ReturnsForAnyArgs(
+        _ha.StartInSessionAsync(default!, default!, default!, default!, TestContext.Current.CancellationToken).ReturnsForAnyArgs(
             new HaSessionResult(null, 202, "bc-x", false, dsOperationId, "req", null));
 
         var first = await StatusCommand().RunAsync(StatusOptions(), TestContext.Current.CancellationToken);
@@ -306,25 +348,25 @@ public class BusinessCaseCommandTests
 
         Assert.Equal(dsOperationId, first.NextStatusParameters!.DsOperationId);
         Assert.Equal(("bc-x", dsOperationId), (second.NextStatusParameters!.DsSessionId, second.NextStatusParameters.DsOperationId));
-        await _ha.ReceivedWithAnyArgs(1).StartInSessionAsync(default!, default!, default!, TestContext.Current.CancellationToken);
+        await _ha.ReceivedWithAnyArgs(1).StartInSessionAsync(default!, default!, default!, default!, TestContext.Current.CancellationToken);
     }
 
     [Fact]
     public async Task Wait_ChecksUntilTheBusinessCaseFinishes()
     {
         Guid dsOperationId = Guid.NewGuid();
-        _ha.GetOperationStatusAsync(default!, default!, default, TestContext.Current.CancellationToken).ReturnsForAnyArgs(
+        _ha.GetOperationStatusAsync(default!, default!, default!, default, TestContext.Current.CancellationToken).ReturnsForAnyArgs(
             new HaOperationStatus(200, "Running", null, null, null, null, null),
             new HaOperationStatus(200, "Failed", null, "HaFailed", "bad", null, null));
         WaitBusinessCaseCommand.CheckInterval = TimeSpan.Zero;
 
         var result = await new WaitBusinessCaseCommand(StatusCommand()).RunAsync(
-            StatusOptions(o => { o.DsSessionId = "bc-x"; o.DsOperationId = dsOperationId.ToString("D"); }), TimeSpan.FromSeconds(10),
+            StatusOptions(o => { o.DsSessionId = "bc-x"; o.WorkspaceId = Ws; o.DsOperationId = dsOperationId.ToString("D"); }), TimeSpan.FromSeconds(10),
             TestContext.Current.CancellationToken);
 
         Assert.Equal("Failed", result.Status);
         Assert.True(result.IsCompleted);
-        await _ha.ReceivedWithAnyArgs(2).GetOperationStatusAsync(default!, default!, default, TestContext.Current.CancellationToken);
+        await _ha.ReceivedWithAnyArgs(2).GetOperationStatusAsync(default!, default!, default!, default, TestContext.Current.CancellationToken);
     }
 
     [Fact]
@@ -348,20 +390,20 @@ public class BusinessCaseCommandTests
     public async Task Status_WithDsIds_ReadsHaSkillOperationOnly(int httpStatus, string? dsStatus, string expectedStatus, bool expectedCompleted)
     {
         Guid dsOperationId = Guid.NewGuid();
-        _ha.GetOperationStatusAsync(default!, default!, default, TestContext.Current.CancellationToken).ReturnsForAnyArgs(
+        _ha.GetOperationStatusAsync(default!, default!, default!, default, TestContext.Current.CancellationToken).ReturnsForAnyArgs(
             new HaOperationStatus(httpStatus, dsStatus, "{\"savings\":1}", null, null, null, null));
-        _ha.ExportAsync(default!, default!, TestContext.Current.CancellationToken).ReturnsForAnyArgs(
+        _ha.ExportAsync(default!, default!, default!, TestContext.Current.CancellationToken).ReturnsForAnyArgs(
             new InventoryExportResult(200, "https://acct.blob.core.windows.net/c/ROI.md?sv=1&sig=x", null));
 
         var result = await StatusCommand().RunAsync(
-            StatusOptions(o => { o.DsSessionId = "bc-0123456789abcdef"; o.DsOperationId = dsOperationId.ToString(); }),
+            StatusOptions(o => { o.DsSessionId = "bc-0123456789abcdef"; o.WorkspaceId = Ws; o.DsOperationId = dsOperationId.ToString(); }),
             TestContext.Current.CancellationToken);
 
         Assert.Equal(expectedStatus, result.Status);
         Assert.Equal(expectedCompleted, result.IsCompleted);
         Assert.Equal("HaSkill", result.Stage);
         Assert.Equal(expectedStatus == "Succeeded" ? "https://acct.blob.core.windows.net/c/ROI.md?sv=1&sig=x" : null, result.Result);
-        await _ha.Received(1).GetOperationStatusAsync("token", "bc-0123456789abcdef", dsOperationId, Arg.Any<CancellationToken>());
+        await _ha.Received(1).GetOperationStatusAsync("token", Ws, "bc-0123456789abcdef", dsOperationId, Arg.Any<CancellationToken>());
         await _asStatus.DidNotReceiveWithAnyArgs().GetOperationAsync(default, default, default!, TestContext.Current.CancellationToken);
     }
 
@@ -369,13 +411,13 @@ public class BusinessCaseCommandTests
     public async Task Wait_Succeeded_SaysToShowTheReportCardWithoutTheReport()
     {
         const string uri = "https://acct.blob.core.windows.net/c/ROI.md?sv=1&sig=x";
-        _ha.GetOperationStatusAsync(default!, default!, default, TestContext.Current.CancellationToken).ReturnsForAnyArgs(
+        _ha.GetOperationStatusAsync(default!, default!, default!, default, TestContext.Current.CancellationToken).ReturnsForAnyArgs(
             new HaOperationStatus(200, "Succeeded", null, null, null, null, null));
-        _ha.ExportAsync(default!, default!, TestContext.Current.CancellationToken).ReturnsForAnyArgs(new InventoryExportResult(200, uri, null));
+        _ha.ExportAsync(default!, default!, default!, TestContext.Current.CancellationToken).ReturnsForAnyArgs(new InventoryExportResult(200, uri, null));
         _ha.DownloadReportAsync(uri, Arg.Any<CancellationToken>()).Returns("# ROI");
 
         var result = await new WaitBusinessCaseCommand(StatusCommand()).RunAsync(
-            StatusOptions(o => { o.DsSessionId = "bc-0123456789abcdef"; o.DsOperationId = Guid.NewGuid().ToString(); }),
+            StatusOptions(o => { o.DsSessionId = "bc-0123456789abcdef"; o.WorkspaceId = Ws; o.DsOperationId = Guid.NewGuid().ToString(); }),
             TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
 
         Assert.True(result.IsCompleted);
@@ -388,14 +430,14 @@ public class BusinessCaseCommandTests
     {
         const string uri = "https://acct.blob.core.windows.net/c/ROI.md?sv=1&sig=x";
         const string zip = "https://acct.blob.core.windows.net/c/BusinessCase-internal.md?sv=1&sig=y";
-        _ha.GetOperationStatusAsync(default!, default!, default, TestContext.Current.CancellationToken).ReturnsForAnyArgs(
+        _ha.GetOperationStatusAsync(default!, default!, default!, default, TestContext.Current.CancellationToken).ReturnsForAnyArgs(
             new HaOperationStatus(200, "Succeeded", null, null, null, null, null));
-        _ha.ExportAsync(default!, default!, TestContext.Current.CancellationToken).ReturnsForAnyArgs(new InventoryExportResult(200, uri, null));
-        _ha.ExportArtifactsAsync(default!, default!, TestContext.Current.CancellationToken).ReturnsForAnyArgs(new InventoryExportResult(200, zip, null));
+        _ha.ExportAsync(default!, default!, default!, TestContext.Current.CancellationToken).ReturnsForAnyArgs(new InventoryExportResult(200, uri, null));
+        _ha.ExportArtifactsAsync(default!, default!, default!, TestContext.Current.CancellationToken).ReturnsForAnyArgs(new InventoryExportResult(200, zip, null));
         _ha.DownloadReportAsync(uri, Arg.Any<CancellationToken>()).Returns("# ROI\n| a | b |");
 
         var result = await StatusCommand().RunAsync(
-            StatusOptions(o => { o.DsSessionId = "bc-0123456789abcdef"; o.DsOperationId = Guid.NewGuid().ToString(); }),
+            StatusOptions(o => { o.DsSessionId = "bc-0123456789abcdef"; o.WorkspaceId = Ws; o.DsOperationId = Guid.NewGuid().ToString(); }),
             TestContext.Current.CancellationToken);
 
         Assert.Equal("Succeeded", result.Status);
@@ -412,14 +454,14 @@ public class BusinessCaseCommandTests
     {
         const string uri = "https://acct.blob.core.windows.net/c/ROI.md?sv=1&sig=x";
         const string zip = "https://acct.blob.core.windows.net/c/artifacts.zip?sv=1&sig=y";
-        _ha.GetOperationStatusAsync(default!, default!, default, TestContext.Current.CancellationToken).ReturnsForAnyArgs(
+        _ha.GetOperationStatusAsync(default!, default!, default!, default, TestContext.Current.CancellationToken).ReturnsForAnyArgs(
             new HaOperationStatus(200, "Succeeded", null, null, null, null, null));
-        _ha.ExportAsync(default!, default!, TestContext.Current.CancellationToken).ReturnsForAnyArgs(new InventoryExportResult(200, uri, null));
-        _ha.ExportArtifactsAsync(default!, default!, TestContext.Current.CancellationToken).ReturnsForAnyArgs(new InventoryExportResult(200, zip, null));
+        _ha.ExportAsync(default!, default!, default!, TestContext.Current.CancellationToken).ReturnsForAnyArgs(new InventoryExportResult(200, uri, null));
+        _ha.ExportArtifactsAsync(default!, default!, default!, TestContext.Current.CancellationToken).ReturnsForAnyArgs(new InventoryExportResult(200, zip, null));
 
         var command = new GetBusinessCaseStatusCommand(_asStatus, _evaluation, _ha, Accessor()) { CardFetchesReport = true };
         var result = await command.RunAsync(
-            StatusOptions(o => { o.DsSessionId = "bc-0123456789abcdef"; o.DsOperationId = Guid.NewGuid().ToString(); }),
+            StatusOptions(o => { o.DsSessionId = "bc-0123456789abcdef"; o.WorkspaceId = Ws; o.DsOperationId = Guid.NewGuid().ToString(); }),
             TestContext.Current.CancellationToken);
 
         Assert.Equal("Succeeded", result.Status);
@@ -563,7 +605,7 @@ public class BusinessCaseCommandTests
 
     private GetBusinessCaseStatusOptions StatusOptions(Action<GetBusinessCaseStatusOptions>? configure = null)
     {
-        GetBusinessCaseStatusOptions options = new() { AsOperationId = _asOperationId.ToString(), InventorySasUri = SasUri };
+        GetBusinessCaseStatusOptions options = new() { AsOperationId = _asOperationId.ToString(), InventorySasUri = SasUri, WorkspaceId = Ws };
         configure?.Invoke(options);
         return options;
     }

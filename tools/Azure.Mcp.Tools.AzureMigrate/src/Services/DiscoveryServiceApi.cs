@@ -50,30 +50,48 @@ internal static partial class DiscoveryServiceApi
     [GeneratedRegex("^[A-Za-z0-9_-]{1,64}$")]
     private static partial Regex WorkspaceIdRegex();
 
-    // Generated workspace IDs encode their display name: inventory-{day}{month}-{suffix}, for example inventory-29nov-a3f.
-    [GeneratedRegex("^inventory-([0-9]{1,2})([a-z]{3})-([a-z0-9]+)$")]
+    // Generated workspace IDs encode their creation date: migrate-ws-{yyyyMMdd}-{suffix}, for example migrate-ws-20261129-a3f9.
+    [GeneratedRegex("^migrate-ws-([0-9]{4})([0-9]{2})([0-9]{2})-([a-z0-9]+)$")]
     private static partial Regex GeneratedWorkspaceIdRegex();
+
+    // Earlier generated IDs: inventory-{day}{month}-{suffix}, for example inventory-29nov-a3f.
+    [GeneratedRegex("^inventory-([0-9]{1,2})([a-z]{3})-([a-z0-9]+)$")]
+    private static partial Regex LegacyWorkspaceIdRegex();
+
+    internal const string WorkspaceDisplayPrefix = "Migration workspace";
 
     private static readonly string[] s_months = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
 
     internal static bool IsValidWorkspaceId(string? workspaceId) =>
         !string.IsNullOrEmpty(workspaceId) && WorkspaceIdRegex().IsMatch(workspaceId);
 
-    /// <summary>Returns a new workspace ID that encodes the date, for example 'inventory-29nov-a3f'.</summary>
+    /// <summary>Returns a new workspace ID that encodes the UTC creation date, for example 'migrate-ws-20261129-a3f9'.</summary>
     internal static string NewWorkspaceId(DateTimeOffset now) =>
-        $"inventory-{now.Day}{s_months[now.Month - 1]}-{Guid.NewGuid().ToString("N")[..3]}";
+        $"migrate-ws-{now.UtcDateTime.ToString("yyyyMMdd", CultureInfo.InvariantCulture)}-{Guid.NewGuid().ToString("N")[..4]}";
 
-    /// <summary>Returns the name shown to users: 'Workspace 29 Nov' for a generated ID, otherwise the ID itself.</summary>
+    /// <summary>
+    /// Returns the name shown to users: 'Migration workspace – Nov 29, 2026' for a generated ID, otherwise the ID itself.
+    /// </summary>
     internal static string WorkspaceDisplayName(string workspaceId)
     {
-        Match match = GeneratedWorkspaceIdRegex().Match(workspaceId.ToLowerInvariant());
-        if (!match.Success || Array.IndexOf(s_months, match.Groups[2].Value) < 0)
+        string id = workspaceId.ToLowerInvariant();
+        Match match = GeneratedWorkspaceIdRegex().Match(id);
+        if (match.Success
+            && DateTime.TryParseExact(match.Groups[1].Value + match.Groups[2].Value + match.Groups[3].Value, "yyyyMMdd",
+                CultureInfo.InvariantCulture, DateTimeStyles.None, out DateTime date))
+        {
+            return $"{WorkspaceDisplayPrefix} – {date.ToString("MMM d, yyyy", CultureInfo.InvariantCulture)}";
+        }
+
+        Match legacy = LegacyWorkspaceIdRegex().Match(id);
+        int month = legacy.Success ? Array.IndexOf(s_months, legacy.Groups[2].Value) : -1;
+        if (month < 0)
         {
             return workspaceId;
         }
 
-        string month = match.Groups[2].Value;
-        return $"Workspace {match.Groups[1].Value} {char.ToUpperInvariant(month[0])}{month[1..]}";
+        string monthName = CultureInfo.InvariantCulture.DateTimeFormat.GetAbbreviatedMonthName(month + 1);
+        return $"{WorkspaceDisplayPrefix} – {monthName} {legacy.Groups[1].Value}";
     }
 
     internal static string WorkspacesUrl(string baseUrl) =>

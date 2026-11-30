@@ -83,6 +83,7 @@ public sealed class WaitBusinessCaseCommand(GetBusinessCaseStatusCommand statusC
             // Carry the final stage's session and operation into the next check once it has started.
             options.DsSessionId = result.NextStatusParameters.DsSessionId;
             options.DsOperationId = result.NextStatusParameters.DsOperationId;
+            options.WorkspaceId = result.NextStatusParameters.WorkspaceId ?? options.WorkspaceId;
             await Task.Delay(CheckInterval, cancellationToken);
         }
     }

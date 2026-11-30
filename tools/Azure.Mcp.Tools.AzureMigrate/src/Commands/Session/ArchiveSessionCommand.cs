@@ -16,12 +16,11 @@ namespace Azure.Mcp.Tools.AzureMigrate.Commands.Session;
 
 /// <summary>
 /// POC: closes (archives) the caller's inventory (Discovery) session and business case (HA) session together
-/// (POST .../sessions/{id}/archive on each Discovery Service; the inventory ones in the given workspace), so the next inventory and business case start in new sessions.
+/// in the given workspace (POST .../workspaces/{ws}/sessions/{id}/archive), so the next inventory and business case start in new sessions.
 /// </summary>
 /// <remarks>
-/// The inventory sessions are found from the session list. The business case Discovery Service may not serve the list and read
-/// routes, so its active session is found from the 'ActiveSessionAlreadyExists' conflict a session create returns, and its archive is
-/// confirmed once that conflict is gone; a create that succeeds leaves a new, empty session, which the next business case reuses.
+/// The active sessions of each skill are found from the workspace session list, and each archive is confirmed once the session
+/// reports Archived.
 /// </remarks>
 [CommandMetadata(
     Id = "3b9c51e2-7d4a-4f0e-8a6b-2c1d9e5f7a30",
@@ -33,7 +32,7 @@ namespace Azure.Mcp.Tools.AzureMigrate.Commands.Session;
         "as part of another flow. Before calling it, ask with your question tool that shows choices (a dropdown), offering exactly '" +
         NewSessionChoice + "' and '" + SameSessionChoice + "', not in text; call it only for '" + NewSessionChoice + "'. For '" +
         SameSessionChoice + "' do not call it and continue the existing flow. " +
-        "How: pass 'workspace-id' from the latest inventory result in the conversation, if any. " +
+        "How: pass 'workspace-id' from the latest inventory or business case result in the conversation, if any. " +
         "Returns: 'inventoryArchived', 'businessCaseArchived' (true once closed, or when there was nothing to close) and " +
         "'instructions'. " +
         "Next: follow 'instructions'. Do not mention tool or parameter names, or session IDs, to the user. " + ReplyFormat.ToolRule,
@@ -88,8 +87,10 @@ public sealed class ArchiveSessionCommand(ILogger<ArchiveSessionCommand> logger,
         string clientRequestId = Guid.NewGuid().ToString();
         Task<Outcome> inventory = workspaceId is null
             ? Task.FromResult(new Outcome(true, false, null))
-            : ArchiveInventoryAsync(DiscoveryServiceApi.BaseUrl, workspaceId, token, clientRequestId, cancellationToken);
-        Task<Outcome> businessCase = ArchiveBusinessCaseAsync(HaSessionService.BaseUrl, token, clientRequestId, cancellationToken);
+            : ArchiveSkillSessionsAsync(DiscoveryServiceApi.BaseUrl, workspaceId, DiscoveryServiceApi.SkillType, "inventory", token, clientRequestId, cancellationToken);
+        Task<Outcome> businessCase = workspaceId is null
+            ? Task.FromResult(new Outcome(true, false, null))
+            : ArchiveSkillSessionsAsync(HaSessionService.BaseUrl, workspaceId, HaSessionService.SkillType, "business case", token, clientRequestId, cancellationToken);
         await Task.WhenAll(inventory, businessCase);
         return BuildResult(inventory.Result, businessCase.Result);
     }
@@ -121,7 +122,8 @@ public sealed class ArchiveSessionCommand(ILogger<ArchiveSessionCommand> logger,
             ReplyFormat.Failure(which, "offer to try again in a minute, or to continue in the same session."));
     }
 
-    private async Task<Outcome> ArchiveInventoryAsync(string baseUrl, string workspaceId, string token, string clientRequestId, CancellationToken cancellationToken)
+    private async Task<Outcome> ArchiveSkillSessionsAsync(
+        string baseUrl, string workspaceId, string skillType, string label, string token, string clientRequestId, CancellationToken cancellationToken)
     {
         DiscoveryServiceApi.DsResponse list = await DiscoveryServiceApi.SendAsync(
             _logger, HttpMethod.Get, DiscoveryServiceApi.WorkspaceSessionsUrl(baseUrl, workspaceId), token, null, clientRequestId, "list sessions", cancellationToken);
@@ -130,7 +132,7 @@ public sealed class ArchiveSessionCommand(ILogger<ArchiveSessionCommand> logger,
             return new(false, false, list.Error ?? $"Listing sessions failed ({list.Status}).");
         }
 
-        List<string> targets = ReadActiveSessionIds(list.Body, DiscoveryServiceApi.SkillType);
+        List<string> targets = ReadActiveSessionIds(list.Body, skillType);
         if (targets.Count == 0)
         {
             return new(true, false, null);
@@ -163,74 +165,8 @@ public sealed class ArchiveSessionCommand(ILogger<ArchiveSessionCommand> logger,
             }
         }
 
-        return pending.Count == 0 ? new(true, true, null) : new(false, true, "The inventory session was not closed in time.");
+        return pending.Count == 0 ? new(true, true, null) : new(false, true, $"The {label} session was not closed in time.");
     }
-
-    private async Task<Outcome> ArchiveBusinessCaseAsync(string baseUrl, string token, string clientRequestId, CancellationToken cancellationToken)
-    {
-        (int? status, string? sessionId, string? error) = await FindActiveHaSessionAsync(baseUrl, token, clientRequestId, cancellationToken);
-        if (error is not null)
-        {
-            return new(false, false, error);
-        }
-
-        if (sessionId is null)
-        {
-            return new(true, false, null);
-        }
-
-        DiscoveryServiceApi.DsResponse archive = await DiscoveryServiceApi.SendAsync(
-            _logger, HttpMethod.Post, ArchiveUrl(baseUrl, sessionId), token, "{}", clientRequestId, "archive HA session", cancellationToken);
-        if (archive.Status is not (>= 200 and < 300))
-        {
-            return new(false, true, archive.Error ?? $"Archive failed ({archive.Status}).");
-        }
-
-        // Archive runs as a workflow: it is done once the session no longer blocks a new one.
-        Stopwatch elapsed = Stopwatch.StartNew();
-        while (elapsed.Elapsed < ArchiveWait)
-        {
-            await Task.Delay(s_pollDelay, cancellationToken);
-            (_, string? activeId, string? probeError) = await FindActiveHaSessionAsync(baseUrl, token, clientRequestId, cancellationToken);
-            if (probeError is null && !string.Equals(activeId, sessionId, StringComparison.OrdinalIgnoreCase))
-            {
-                return new(true, true, null);
-            }
-        }
-
-        return new(false, true, $"The business case session was not closed in time ({status}).");
-    }
-
-    /// <summary>
-    /// Returns the caller's active business case session ID from the conflict a session create returns, or null when the create
-    /// succeeds because none is active.
-    /// </summary>
-    private async Task<(int? Status, string? ActiveSessionId, string? Error)> FindActiveHaSessionAsync(
-        string baseUrl, string token, string clientRequestId, CancellationToken cancellationToken)
-    {
-        string body = DiscoveryServiceApi.WriteJson(w =>
-        {
-            w.WriteStartObject("properties");
-            w.WriteString("skillType", HaSessionService.SkillType);
-            w.WriteEndObject();
-        });
-        DiscoveryServiceApi.DsResponse create = await DiscoveryServiceApi.SendAsync(
-            _logger, HttpMethod.Put, DiscoveryServiceApi.SessionUrl(baseUrl, HaSessionService.NewSessionId()), token, body, clientRequestId,
-            "find active HA session", cancellationToken);
-        if (create.Status is >= 200 and < 300)
-        {
-            return (create.Status, null, null);
-        }
-
-        return create.Status == (int)HttpStatusCode.Conflict && DiscoveryServiceApi.ReadActiveSessionId(create.Body) is { } activeId
-            ? (create.Status, activeId, null)
-            : (create.Status, null, create.Error ?? "The active business case session could not be found.");
-    }
-
-    internal static string SessionsUrl(string baseUrl) => $"{baseUrl}/mcprestapi/sessions?api-version={DiscoveryServiceApi.ApiVersion}";
-
-    internal static string ArchiveUrl(string baseUrl, string sessionId) =>
-        $"{baseUrl}/mcprestapi/sessions/{sessionId}/archive?api-version={DiscoveryServiceApi.ApiVersion}";
 
     /// <summary>Returns the IDs of the listed sessions of the given skill type that are not archived yet.</summary>
     internal static List<string> ReadActiveSessionIds(string? listJson, string skillType)

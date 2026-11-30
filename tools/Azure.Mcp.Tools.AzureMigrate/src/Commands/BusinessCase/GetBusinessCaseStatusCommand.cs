@@ -126,6 +126,18 @@ public sealed class GetBusinessCaseStatusCommand(
                 "'ds-session-id' and 'ds-operation-id' must be passed together, unchanged from 'nextStatusParameters'.", name, asOperationIdText);
         }
 
+        string? workspaceId = string.IsNullOrWhiteSpace(options.WorkspaceId) ? null : options.WorkspaceId.Trim();
+        if (workspaceId is not null && !DiscoveryServiceApi.IsValidWorkspaceId(workspaceId))
+        {
+            return BusinessCaseStages.Invalid("'workspace-id' is not valid: pass it unchanged from 'nextStatusParameters'.", name, asOperationIdText);
+        }
+
+        if (dsSessionId is not null && workspaceId is null && !MockHaSessionService.IsMockSession(dsSessionId))
+        {
+            return BusinessCaseStages.Invalid(
+                "'workspace-id' is required with 'ds-session-id', unchanged from 'nextStatusParameters'.", name, asOperationIdText);
+        }
+
         (BusinessCaseHaSettings? settings, string? settingsError) = BusinessCaseHaSettings.Build(options);
         if (settingsError is not null)
         {
@@ -138,7 +150,7 @@ public sealed class GetBusinessCaseStatusCommand(
             return BusinessCaseStages.Invalid(authError, name, asOperationIdText);
         }
 
-        Context ctx = new(name, asOperationId, inventorySasUri!, settings!);
+        Context ctx = new(name, asOperationId, inventorySasUri!, settings!, workspaceId);
         return dsSessionId is not null
             ? await CheckHaSkillAsync(ctx, token, dsSessionId, dsOperationId, cancellationToken)
             : await AdvanceAssessmentAsync(ctx, token, cancellationToken);
@@ -157,7 +169,7 @@ public sealed class GetBusinessCaseStatusCommand(
                     "create the business case again once the HA skill is deployed."));
         }
 
-        HaOperationStatus status = await _haService.GetOperationStatusAsync(token, sessionId, operationId, cancellationToken);
+        HaOperationStatus status = await _haService.GetOperationStatusAsync(token, ctx.WorkspaceId!, sessionId, operationId, cancellationToken);
         if (status.HttpStatus is 401 or 403 or 404)
         {
             return Finished(ctx, BusinessCaseStages.Failed, sessionId, operationIdText, "haSkillStatus", status.HttpStatus, status.ErrorCode,
@@ -172,10 +184,10 @@ public sealed class GetBusinessCaseStatusCommand(
 
         if (string.Equals(status.Status, BusinessCaseStages.Succeeded, StringComparison.OrdinalIgnoreCase))
         {
-            InventoryExportResult report = await _haService.ExportAsync(token, sessionId, cancellationToken);
+            InventoryExportResult report = await _haService.ExportAsync(token, ctx.WorkspaceId!, sessionId, cancellationToken);
             if (report.Uri is not null)
             {
-                InventoryExportResult artifacts = await _haService.ExportArtifactsAsync(token, sessionId, cancellationToken);
+                InventoryExportResult artifacts = await _haService.ExportArtifactsAsync(token, ctx.WorkspaceId!, sessionId, cancellationToken);
                 string? artifactsUri = artifacts.Uri;
                 string artifactsLink = artifactsUri is null ? "" :
                     " Also give a clickable Markdown link to 'artifacts' (a ZIP of all business case artifacts) exactly as given, for " +
@@ -285,7 +297,7 @@ public sealed class GetBusinessCaseStatusCommand(
         // assessment operation and give later callers the same session and operation.
         if (s_started.TryGetValue(ctx.AsOperationId, out StartedStage? started))
         {
-            return Running(ctx, BusinessCaseStages.HaSkill, started.SessionId, started.OperationId, null, null, FinalStageRunningText);
+            return Running(ctx with { WorkspaceId = started.WorkspaceId }, BusinessCaseStages.HaSkill, started.SessionId, started.OperationId, null, null, FinalStageRunningText);
         }
 
         SemaphoreSlim gate = s_startGates.GetOrAdd(ctx.AsOperationId, _ => new SemaphoreSlim(1, 1));
@@ -298,7 +310,7 @@ public sealed class GetBusinessCaseStatusCommand(
         {
             if (s_started.TryGetValue(ctx.AsOperationId, out started))
             {
-                return Running(ctx, BusinessCaseStages.HaSkill, started.SessionId, started.OperationId, null, null, FinalStageRunningText);
+                return Running(ctx with { WorkspaceId = started.WorkspaceId }, BusinessCaseStages.HaSkill, started.SessionId, started.OperationId, null, null, FinalStageRunningText);
             }
 
             return await StartFinalStageAsync(ctx, token, operation.OutputUrl!, tco.ManifestUri!, ha.ManifestUri!, cancellationToken);
@@ -314,12 +326,12 @@ public sealed class GetBusinessCaseStatusCommand(
     private static readonly TimeSpan StartGateTimeout = TimeSpan.FromSeconds(20);
     private static readonly TimeSpan StartedRetention = TimeSpan.FromHours(6);
 
-    private sealed record StartedStage(string SessionId, string OperationId, DateTime StartedUtc);
+    private sealed record StartedStage(string? WorkspaceId, string SessionId, string OperationId, DateTime StartedUtc);
 
     private const string FinalStageRunningText =
         "If you have not already said so, tell the user once that the business case is in its final stage (2 of 2).";
 
-    private static void RememberStart(Guid asOperationId, string sessionId, string operationId)
+    private static void RememberStart(Guid asOperationId, string? workspaceId, string sessionId, string operationId)
     {
         DateTime now = DateTime.UtcNow;
         foreach (KeyValuePair<Guid, StartedStage> entry in s_started)
@@ -330,18 +342,19 @@ public sealed class GetBusinessCaseStatusCommand(
             }
         }
 
-        s_started[asOperationId] = new(sessionId, operationId, now);
+        s_started[asOperationId] = new(workspaceId, sessionId, operationId, now);
     }
 
     private async Task<BusinessCaseCommandResult> StartFinalStageAsync(
         Context ctx, string token, string assessmentOutputUrl, string tcoManifestUri, string haManifestUri, CancellationToken cancellationToken)
     {
         HaSessionResult start = await _haService.StartInSessionAsync(
-            token, new HaInput(ctx.InventorySasUri, assessmentOutputUrl, tcoManifestUri, haManifestUri), SessionIdFor(ctx.AsOperationId),
-            cancellationToken);
+            token, new HaInput(ctx.InventorySasUri, assessmentOutputUrl, tcoManifestUri, haManifestUri), ctx.WorkspaceId,
+            SessionIdFor(ctx.AsOperationId), cancellationToken);
+        ctx = ctx with { WorkspaceId = start.WorkspaceId ?? ctx.WorkspaceId };
         if (start.FailedStep is null && start.SessionId is not null && start.OperationId is not null)
         {
-            RememberStart(ctx.AsOperationId, start.SessionId, start.OperationId);
+            RememberStart(ctx.AsOperationId, ctx.WorkspaceId, start.SessionId, start.OperationId);
             return Running(ctx, BusinessCaseStages.HaSkill, start.SessionId, start.OperationId, start.HttpStatus, null,
                 "Tell the user the business case evaluations have completed and its final stage (2 of 2) has started.");
         }
@@ -430,8 +443,8 @@ public sealed class GetBusinessCaseStatusCommand(
         new(true, null, BusinessCaseStages.Running, false, stage, BusinessCaseStages.StageNumber(stage), BusinessCaseStages.Total,
             ctx.AssessmentName, ctx.AsOperationId.ToString("D"), dsSessionId, dsOperationId, null, httpStatus, null, null, null,
             retryAfterSeconds ?? DefaultRetryAfterSeconds,
-            BusinessCaseNextStatusParameters.Create(ctx.AssessmentName, ctx.AsOperationId, ctx.InventorySasUri, ctx.Settings, dsSessionId, dsOperationId),
-            instructions + " " + BusinessCaseStages.TrackingInstructions);
+            BusinessCaseNextStatusParameters.Create(ctx.AssessmentName, ctx.AsOperationId, ctx.InventorySasUri, ctx.Settings, dsSessionId, dsOperationId, ctx.WorkspaceId),
+            instructions + " " + BusinessCaseStages.TrackingInstructions) { WorkspaceId = ctx.WorkspaceId };
 
     private static BusinessCaseCommandResult Finished(
         Context ctx, string status, string? dsSessionId, string? dsOperationId, string? failedStep, int? httpStatus, string? errorCode,
@@ -440,8 +453,8 @@ public sealed class GetBusinessCaseStatusCommand(
         stage ??= dsSessionId is null ? BusinessCaseStages.Assessment : BusinessCaseStages.HaSkill;
         return new(true, null, status, true, stage, BusinessCaseStages.StageNumber(stage), BusinessCaseStages.Total, ctx.AssessmentName,
             ctx.AsOperationId.ToString("D"), dsSessionId, dsOperationId, failedStep, httpStatus, errorCode, errorMessage, result, null, null,
-            instructions);
+            instructions) { WorkspaceId = ctx.WorkspaceId };
     }
 
-    private sealed record Context(string? AssessmentName, Guid AsOperationId, string InventorySasUri, BusinessCaseHaSettings Settings);
+    private sealed record Context(string? AssessmentName, Guid AsOperationId, string InventorySasUri, BusinessCaseHaSettings Settings, string? WorkspaceId);
 }

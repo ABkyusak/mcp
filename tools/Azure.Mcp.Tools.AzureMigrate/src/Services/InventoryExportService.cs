@@ -7,15 +7,15 @@ namespace Azure.Mcp.Tools.AzureMigrate.Services;
 
 /// <summary>
 /// Gets a fresh read SAS link for an inventory output from the Discovery Service export
-/// (POST /mcprestapi/sessions/{id}/export), and reads an inventory operation's status, forwarding the caller's bearer token unchanged.
+/// (POST /mcprestapi/workspaces/{ws}/sessions/{id}/export), and reads an inventory operation's status, forwarding the caller's bearer token unchanged.
 /// </summary>
 public interface IInventoryExportService
 {
     /// <summary>Exports the offline collector ZIP (Discovery Service 'artifacts=internal') of the session.</summary>
-    Task<InventoryExportResult> ExportOfflineAsync(string sessionId, string token, CancellationToken cancellationToken);
+    Task<InventoryExportResult> ExportOfflineAsync(string workspaceId, string sessionId, string token, CancellationToken cancellationToken);
 
     /// <summary>Reads the status and 'result' of an inventory operation of the session, without waiting.</summary>
-    Task<InventoryOperationResult> GetOperationAsync(string sessionId, Guid operationId, string token, CancellationToken cancellationToken);
+    Task<InventoryOperationResult> GetOperationAsync(string workspaceId, string sessionId, Guid operationId, string token, CancellationToken cancellationToken);
 }
 
 /// <summary>
@@ -41,11 +41,11 @@ public sealed class InventoryExportService(ILogger<InventoryExportService> logge
     private readonly ILogger<InventoryExportService> _logger = logger;
 
     /// <inheritdoc/>
-    public async Task<InventoryExportResult> ExportOfflineAsync(string sessionId, string token, CancellationToken cancellationToken)
+    public async Task<InventoryExportResult> ExportOfflineAsync(string workspaceId, string sessionId, string token, CancellationToken cancellationToken)
     {
         DiscoveryServiceApi.DsResponse response = await DiscoveryServiceApi.SendAsync(
             _logger, HttpMethod.Post,
-            DiscoveryServiceApi.ExportUrl(DiscoveryServiceApi.BaseUrl, sessionId, DiscoveryServiceApi.ToArtifacts(DiscoveryServiceApi.OfflineExportOutput)),
+            DiscoveryServiceApi.WorkspaceExportUrl(DiscoveryServiceApi.BaseUrl, workspaceId, sessionId, DiscoveryServiceApi.ToArtifacts(DiscoveryServiceApi.OfflineExportOutput)),
             token, null, Guid.NewGuid().ToString(), "export", cancellationToken);
         if (response.Status is not (>= 200 and < 300))
         {
@@ -59,10 +59,10 @@ public sealed class InventoryExportService(ILogger<InventoryExportService> logge
     }
 
     /// <inheritdoc/>
-    public async Task<InventoryOperationResult> GetOperationAsync(string sessionId, Guid operationId, string token, CancellationToken cancellationToken)
+    public async Task<InventoryOperationResult> GetOperationAsync(string workspaceId, string sessionId, Guid operationId, string token, CancellationToken cancellationToken)
     {
         DiscoveryServiceApi.DsResponse response = await DiscoveryServiceApi.SendAsync(
-            _logger, HttpMethod.Get, DiscoveryServiceApi.OperationStatusUrl(DiscoveryServiceApi.BaseUrl, sessionId, operationId),
+            _logger, HttpMethod.Get, DiscoveryServiceApi.WorkspaceOperationStatusUrl(DiscoveryServiceApi.BaseUrl, workspaceId, sessionId, operationId),
             token, null, Guid.NewGuid().ToString(), "get operation status", cancellationToken);
         return response.Status is not (>= 200 and < 300)
             ? new(response.Status, null, null)

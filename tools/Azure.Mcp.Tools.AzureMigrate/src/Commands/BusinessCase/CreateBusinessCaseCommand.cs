@@ -27,7 +27,8 @@ namespace Azure.Mcp.Tools.AzureMigrate.Commands.BusinessCase;
         "When: the user asks to create, build or run an assessment, a business case, an ROI or cost savings analysis, an ROI summary, " +
         "or executive artifacts (an executive summary of the migration). Use this tool for all of these. " +
         "How: needs 'target-region' (an Azure region name such as 'eastus') and the inventory: pass 'session-id' " +
-        "(the 'sessionId' of the user's inventory, from the inventory tools) with 'inventory-operation-id' (the 'operationId' of " +
+        "(the 'sessionId' of the user's inventory, from the inventory tools) with 'workspace-id' (the 'workspaceId' of the same " +
+        "inventory result) and 'inventory-operation-id' (the 'operationId' of " +
         "its latest inventory operation) to use a fresh link to that inventory's offline zip, or " +
         "'inventory-sas-uri' only when the user gives a read-only https SAS URL of a collector ZIP; when you take it from the chat, " +
         "        tell the user you are using the inventory SAS URL from the chat. Before calling, ask the user for any of these " +
@@ -105,7 +106,13 @@ public sealed class CreateBusinessCaseCommand(
 
         string? inventorySasUri = options.InventorySasUri?.Trim();
         string? sessionId = options.SessionId?.Trim();
+        string? workspaceId = string.IsNullOrWhiteSpace(options.WorkspaceId) ? null : options.WorkspaceId.Trim();
         Guid inventoryOperationId = Guid.Empty;
+        if (workspaceId is not null && !DiscoveryServiceApi.IsValidWorkspaceId(workspaceId))
+        {
+            return BusinessCaseStages.Invalid("'workspace-id' is not valid: pass the 'workspaceId' of the inventory result unchanged.", name);
+        }
+
         if (string.IsNullOrEmpty(inventorySasUri))
         {
             if (string.IsNullOrEmpty(sessionId))
@@ -117,6 +124,12 @@ public sealed class CreateBusinessCaseCommand(
             if (!DiscoveryServiceApi.IsValidSessionId(sessionId))
             {
                 return BusinessCaseStages.Invalid("'session-id' must be 1-20 characters using only letters, digits, '-' or '_'.", name);
+            }
+
+            if (workspaceId is null)
+            {
+                return BusinessCaseStages.Invalid(
+                    "'workspace-id' is required with 'session-id': the 'workspaceId' from the same inventory result.", name);
             }
 
             if (!Guid.TryParse(options.InventoryOperationId?.Trim(), out inventoryOperationId))
@@ -174,7 +187,7 @@ public sealed class CreateBusinessCaseCommand(
             if (options.ContinueWithIssues != true)
             {
                 // Only a completed inventory with warnings stops here; a failed status read is left to the export below.
-                InventoryOperationResult inventory = await _exportService.GetOperationAsync(sessionId!, inventoryOperationId, token, cancellationToken);
+                InventoryOperationResult inventory = await _exportService.GetOperationAsync(workspaceId!, sessionId!, inventoryOperationId, token, cancellationToken);
                 if (string.Equals(inventory.Status, BusinessCaseStages.Succeeded, StringComparison.OrdinalIgnoreCase)
                     && InventoryIssues.HasWarnings(inventory.Result))
                 {
@@ -182,7 +195,7 @@ public sealed class CreateBusinessCaseCommand(
                 }
             }
 
-            InventoryExportResult export = await _exportService.ExportOfflineAsync(sessionId!, token, cancellationToken);
+            InventoryExportResult export = await _exportService.ExportOfflineAsync(workspaceId!, sessionId!, token, cancellationToken);
             if (!AssessmentValidation.IsValidInventorySasUri(export.Uri))
             {
                 return new(true, null, BusinessCaseStages.Failed, true, BusinessCaseStages.Assessment, 1, BusinessCaseStages.Total, name,
@@ -210,7 +223,7 @@ public sealed class CreateBusinessCaseCommand(
         Guid operationId = operation.OperationId.Value;
         return new(true, null, BusinessCaseStages.Running, false, BusinessCaseStages.Assessment, 1, BusinessCaseStages.Total, name,
             operationId.ToString("D"), null, null, null, operation.HttpStatus, null, null, null, operation.RetryAfterSeconds ?? 30,
-            BusinessCaseNextStatusParameters.Create(name, operationId, inventorySasUri!, haSettings!),
+            BusinessCaseNextStatusParameters.Create(name, operationId, inventorySasUri!, haSettings!, workspaceId: workspaceId),
             ReplyFormat.Reply(
                 $"Business case '{name}' started. It usually takes 2 to 5 minutes: first assessing the servers, then building the ROI report.",
                 "the inventory used (" + inventorySource + ") and the region, plus any setting the user asked for. The full " +

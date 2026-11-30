@@ -1,4 +1,4 @@
-// Copyright (c) Microsoft Corporation.
+﻿// Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
 using Azure.Mcp.Tools.AzureMigrate.Commands.Inventory;
@@ -91,8 +91,10 @@ public class InventoryCommandTests
     }
 
     [Theory]
-    [InlineData("inventory-29nov-a3f", "Workspace 29 Nov")]
-    [InlineData("inventory-1jan-0b9", "Workspace 1 Jan")]
+    [InlineData("inventory-29nov-a3f", "Migration workspace – Nov 29")]
+    [InlineData("inventory-1jan-0b9", "Migration workspace – Jan 1")]
+    [InlineData("migrate-ws-20261129-a3f9", "Migration workspace – Nov 29, 2026")]
+    [InlineData("migrate-ws-20261399-a3f9", "migrate-ws-20261399-a3f9")]
     [InlineData("inventory-29xyz-a3f", "inventory-29xyz-a3f")]
     [InlineData("team-ws", "team-ws")]
     public void WorkspaceDisplayName_DecodesGeneratedIds(string id, string expected) =>
@@ -104,7 +106,8 @@ public class InventoryCommandTests
         string id = DiscoveryServiceApi.NewWorkspaceId(new DateTimeOffset(2026, 11, 29, 0, 0, 0, TimeSpan.Zero));
 
         Assert.True(DiscoveryServiceApi.IsValidWorkspaceId(id));
-        Assert.Equal("Workspace 29 Nov", DiscoveryServiceApi.WorkspaceDisplayName(id));
+        Assert.Matches("^migrate-ws-20261129-[0-9a-f]{4}$", id);
+        Assert.Equal("Migration workspace – Nov 29, 2026", DiscoveryServiceApi.WorkspaceDisplayName(id));
     }
 
     [Theory]
@@ -179,8 +182,8 @@ public class InventoryCommandTests
         Assert.Null(r.SessionId);
         Assert.Equal("chooseWorkspace", r.ResultType);
         Assert.Equal(2, r.WorkspaceChoices!.Count);
-        Assert.Equal("Workspace 29 Nov", r.WorkspaceChoices[0].Name);
-        Assert.Equal("29 Nov 2026", r.WorkspaceChoices[0].CreatedOn);
+        Assert.Equal("Migration workspace – Nov 29", r.WorkspaceChoices[0].Name);
+        Assert.Equal("Nov 29, 2026", r.WorkspaceChoices[0].CreatedOn);
         Assert.True(r.WorkspaceChoices[0].CreatedByYou);
         Assert.False(r.WorkspaceChoices[1].CreatedByYou);
         Assert.Contains("Create a new workspace", r.Instructions);
@@ -198,7 +201,7 @@ public class InventoryCommandTests
 
         var r = CreateOrUpdateInventoryCommand.ChooseResult(choices, "alice@contoso.com", othersOnly: false, "req");
 
-        Assert.Equal(["Workspace 29 Nov #2", "Workspace 29 Nov", "Workspace 28 Nov"], r.WorkspaceChoices!.Select(c => c.Name));
+        Assert.Equal(["Migration workspace – Nov 29 (2)", "Migration workspace – Nov 29", "Migration workspace – Nov 28"], r.WorkspaceChoices!.Select(c => c.Name));
     }
 
     [Fact]
@@ -209,7 +212,7 @@ public class InventoryCommandTests
 
         var r = CreateOrUpdateInventoryCommand.ChooseResult([mine], "alice@contoso.com", othersOnly: false, "req", mine.Id, [mine, older]);
 
-        Assert.Equal("Workspace 29 Nov #2", Assert.Single(r.WorkspaceChoices!).Name);
+        Assert.Equal("Migration workspace – Nov 29 (2)", Assert.Single(r.WorkspaceChoices!).Name);
     }
 
     [Fact]
@@ -256,7 +259,7 @@ public class InventoryCommandTests
         Assert.True(r.Success);
         Assert.Equal("confirmSharedUpdate", r.ResultType);
         Assert.True(r.SharedWorkspace);
-        Assert.Contains("Update Workspace 29 Nov", r.Instructions);
+        Assert.Contains("Update Migration workspace – Nov 29", r.Instructions);
         Assert.DoesNotContain("(a3f)", r.Instructions);
     }
 

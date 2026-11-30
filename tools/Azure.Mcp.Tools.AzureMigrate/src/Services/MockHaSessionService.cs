@@ -26,11 +26,11 @@ public sealed class MockHaSessionService(ILogger<MockHaSessionService> logger) :
         sessionId is not null && sessionId.StartsWith(SessionIdPrefix, StringComparison.OrdinalIgnoreCase);
 
     /// <inheritdoc/>
-    public Task<HaSessionResult> StartAsync(string token, HaInput input, CancellationToken cancellationToken) =>
-        StartInSessionAsync(token, input, SessionIdPrefix + Guid.NewGuid().ToString("N")[..12], cancellationToken);
+    public Task<HaSessionResult> StartAsync(string token, HaInput input, string? workspaceId, CancellationToken cancellationToken) =>
+        StartInSessionAsync(token, input, workspaceId, SessionIdPrefix + Guid.NewGuid().ToString("N")[..12], cancellationToken);
 
     /// <inheritdoc/>
-    public Task<HaSessionResult> StartInSessionAsync(string token, HaInput input, string sessionId, CancellationToken cancellationToken)
+    public Task<HaSessionResult> StartInSessionAsync(string token, HaInput input, string? workspaceId, string sessionId, CancellationToken cancellationToken)
     {
         if (!IsMockSession(sessionId))
         {
@@ -41,19 +41,19 @@ public sealed class MockHaSessionService(ILogger<MockHaSessionService> logger) :
         string operationId = Guid.NewGuid().ToString("D");
         _logger.LogInformation("HA is mocked: returning session {SessionId}, operation {OperationId} without calling the Discovery Service.",
             sessionId, operationId);
-        return Task.FromResult(new HaSessionResult(null, (int)HttpStatusCode.Accepted, sessionId, false, operationId, Guid.NewGuid().ToString(), null));
+        return Task.FromResult(new HaSessionResult(null, (int)HttpStatusCode.Accepted, sessionId, false, operationId, Guid.NewGuid().ToString(), null, workspaceId ?? "mock-workspace"));
     }
 
     /// <inheritdoc/>
-    public Task<HaOperationStatus> GetOperationStatusAsync(string token, string sessionId, Guid operationId, CancellationToken cancellationToken) =>
+    public Task<HaOperationStatus> GetOperationStatusAsync(string token, string workspaceId, string sessionId, Guid operationId, CancellationToken cancellationToken) =>
         Task.FromResult(new HaOperationStatus((int)HttpStatusCode.OK, "Succeeded", null, null, null, null, null));
 
     /// <inheritdoc/>
-    public Task<InventoryExportResult> ExportAsync(string token, string sessionId, CancellationToken cancellationToken) =>
+    public Task<InventoryExportResult> ExportAsync(string token, string workspaceId, string sessionId, CancellationToken cancellationToken) =>
         Task.FromResult(new InventoryExportResult(null, null, "HA is mocked, so there is no report to export."));
 
     /// <inheritdoc/>
-    public Task<InventoryExportResult> ExportArtifactsAsync(string token, string sessionId, CancellationToken cancellationToken) =>
+    public Task<InventoryExportResult> ExportArtifactsAsync(string token, string workspaceId, string sessionId, CancellationToken cancellationToken) =>
         Task.FromResult(new InventoryExportResult(null, null, "HA is mocked, so there are no artifacts to export."));
 
     /// <inheritdoc/>

@@ -34,6 +34,11 @@ public sealed class CreateBusinessCaseOptions : BusinessCaseHaSettingsOptions
         "is left out, a fresh link to this inventory's offline zip is exported and used. Pass the latest 'sessionId' in the conversation.")]
     public string? SessionId { get; set; }
 
+    /// <summary>Gets or sets the Discovery Service workspace of <see cref="SessionId"/>.</summary>
+    [Option(Description = "Required with 'session-id'. The 'workspaceId' from the same inventory result as 'session-id'. The business " +
+        "case runs in that workspace. Never invent it.")]
+    public string? WorkspaceId { get; set; }
+
     /// <summary>Gets or sets the latest inventory operation of <see cref="SessionId"/>, checked for data-quality warnings.</summary>
     [Option(Description = "Required with 'session-id'. The 'operationId' (a GUID) of the latest inventory operation of that session, from " +
         "the inventory tools. The inventory is checked for data-quality warnings before the business case is created.")]

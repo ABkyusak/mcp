@@ -18,12 +18,17 @@ public sealed class HaSessionService(ILogger<HaSessionService> logger) : IHaSess
     internal const string SkillTypeSettingName = "AZUREMIGRATE_HA_SKILL_TYPE";
     private const string DefaultSkillType = "BusinessCase";
 
-    /// <summary>Discovery Service that hosts the business case skill; it can differ from the inventory Discovery Service.</summary>
+    /// <summary>
+    /// Discovery Service that hosts the business case skill. The business case session runs in the inventory's workspace, so this
+    /// defaults to the inventory Discovery Service (<see cref="DiscoveryServiceApi.BaseUrl"/>).
+    /// </summary>
     internal const string BaseUrlSettingName = "AZUREMIGRATE_HA_DS_BASE_URL";
-    private const string DefaultBaseUrl = "https://discoverysrv-pvt-stamp03.ecy.prod.migration.windowsazure.com";
 
     internal static string BaseUrl =>
-        (Environment.GetEnvironmentVariable(BaseUrlSettingName) is { Length: > 0 } s ? s.Trim() : DefaultBaseUrl).TrimEnd('/');
+        Environment.GetEnvironmentVariable(BaseUrlSettingName) is { Length: > 0 } s ? s.Trim().TrimEnd('/') : DiscoveryServiceApi.BaseUrl;
+
+    /// <summary>Attempts to create a workspace with a new generated ID before giving up.</summary>
+    private const int MaxWorkspaceIdAttempts = 3;
 
     /// <summary>Discovery Service export 'artifacts' value for the business case report: 'external' is ROI.md, 'internal' the artifacts ZIP.</summary>
     internal const string ExportArtifactsSettingName = "AZUREMIGRATE_HA_EXPORT_ARTIFACTS";
@@ -44,18 +49,19 @@ public sealed class HaSessionService(ILogger<HaSessionService> logger) : IHaSess
     internal static string NewSessionId() => "ha-" + Guid.NewGuid().ToString("N")[..16];
 
     /// <inheritdoc/>
-    public Task<HaSessionResult> StartAsync(string token, HaInput input, CancellationToken cancellationToken) =>
-        StartCoreAsync(token, input, NewSessionId(), reuseActiveSession: true, cancellationToken);
+    public Task<HaSessionResult> StartAsync(string token, HaInput input, string? workspaceId, CancellationToken cancellationToken) =>
+        StartCoreAsync(token, input, workspaceId, NewSessionId(), cancellationToken);
 
     /// <inheritdoc/>
-    public Task<HaSessionResult> StartInSessionAsync(string token, HaInput input, string sessionId, CancellationToken cancellationToken) =>
-        StartCoreAsync(token, input, sessionId, reuseActiveSession: true, cancellationToken);
+    public Task<HaSessionResult> StartInSessionAsync(string token, HaInput input, string? workspaceId, string sessionId, CancellationToken cancellationToken) =>
+        StartCoreAsync(token, input, workspaceId, sessionId, cancellationToken);
 
     /// <inheritdoc/>
-    public async Task<HaOperationStatus> GetOperationStatusAsync(string token, string sessionId, Guid operationId, CancellationToken cancellationToken)
+    public async Task<HaOperationStatus> GetOperationStatusAsync(
+        string token, string workspaceId, string sessionId, Guid operationId, CancellationToken cancellationToken)
     {
         DiscoveryServiceApi.DsResponse response = await DiscoveryServiceApi.SendAsync(
-            _logger, HttpMethod.Get, DiscoveryServiceApi.OperationStatusUrl(BaseUrl, sessionId, operationId), token, null,
+            _logger, HttpMethod.Get, DiscoveryServiceApi.WorkspaceOperationStatusUrl(BaseUrl, workspaceId, sessionId, operationId), token, null,
             Guid.NewGuid().ToString(), "get HA operation status", cancellationToken);
         return new(
             response.Status,
@@ -68,18 +74,18 @@ public sealed class HaSessionService(ILogger<HaSessionService> logger) : IHaSess
     }
 
     /// <inheritdoc/>
-    public Task<InventoryExportResult> ExportAsync(string token, string sessionId, CancellationToken cancellationToken) =>
-        ExportCoreAsync(token, sessionId, ExportArtifacts, "export business case report", cancellationToken);
+    public Task<InventoryExportResult> ExportAsync(string token, string workspaceId, string sessionId, CancellationToken cancellationToken) =>
+        ExportCoreAsync(token, workspaceId, sessionId, ExportArtifacts, "export business case report", cancellationToken);
 
     /// <inheritdoc/>
-    public Task<InventoryExportResult> ExportArtifactsAsync(string token, string sessionId, CancellationToken cancellationToken) =>
-        ExportCoreAsync(token, sessionId, ArtifactsZipArtifacts, "export business case artifacts", cancellationToken);
+    public Task<InventoryExportResult> ExportArtifactsAsync(string token, string workspaceId, string sessionId, CancellationToken cancellationToken) =>
+        ExportCoreAsync(token, workspaceId, sessionId, ArtifactsZipArtifacts, "export business case artifacts", cancellationToken);
 
     private async Task<InventoryExportResult> ExportCoreAsync(
-        string token, string sessionId, string artifacts, string operation, CancellationToken cancellationToken)
+        string token, string workspaceId, string sessionId, string artifacts, string operation, CancellationToken cancellationToken)
     {
         DiscoveryServiceApi.DsResponse response = await DiscoveryServiceApi.SendAsync(
-            _logger, HttpMethod.Get, DiscoveryServiceApi.ExportUrl(BaseUrl, sessionId, artifacts), token, null,
+            _logger, HttpMethod.Post, DiscoveryServiceApi.WorkspaceExportUrl(BaseUrl, workspaceId, sessionId, artifacts), token, null,
             Guid.NewGuid().ToString(), operation, cancellationToken);
         if (response.Status is not (>= 200 and < 300))
         {
@@ -138,49 +144,69 @@ public sealed class HaSessionService(ILogger<HaSessionService> logger) : IHaSess
         || string.Equals(sessionState, "Publishing", StringComparison.OrdinalIgnoreCase);
 
     private async Task<HaSessionResult> StartCoreAsync(
-        string token, HaInput input, string sessionId, bool reuseActiveSession, CancellationToken cancellationToken)
+        string token, HaInput input, string? workspaceId, string sessionId, CancellationToken cancellationToken)
     {
         string baseUrl = BaseUrl;
         string clientRequestId = Guid.NewGuid().ToString();
         string skillType = SkillType;
 
-        string createBody = DiscoveryServiceApi.WriteJson(w =>
+        if (workspaceId is null)
         {
-            w.WriteStartObject("properties");
-            w.WriteString("skillType", skillType);
-            w.WriteEndObject();
-        });
+            (string? createdWorkspaceId, HaSessionResult? failure) = await CreateWorkspaceAsync(baseUrl, token, clientRequestId, cancellationToken);
+            if (failure is not null)
+            {
+                return failure;
+            }
+
+            workspaceId = createdWorkspaceId!;
+        }
+
+        string createBody = DiscoveryServiceApi.WriteJson(w => w.WriteString("skillType", skillType));
         DiscoveryServiceApi.DsResponse create = await DiscoveryServiceApi.SendAsync(
-            _logger, HttpMethod.Put, DiscoveryServiceApi.SessionUrl(baseUrl, sessionId), token, createBody, clientRequestId, "create HA session", cancellationToken);
+            _logger, HttpMethod.Put, DiscoveryServiceApi.WorkspaceSessionUrl(baseUrl, workspaceId, sessionId), token, createBody,
+            clientRequestId, "create HA session", cancellationToken);
 
         bool reused = false;
-        if (reuseActiveSession && create.Status == (int)HttpStatusCode.Conflict && DiscoveryServiceApi.ReadActiveSessionId(create.Body) is { } activeSessionId)
+        string? state = null;
+        int? stateStatus = null;
+        if (create.Status == (int)HttpStatusCode.Conflict && DiscoveryServiceApi.ReadActiveSessionId(create.Body) is { } activeSessionId)
         {
-            // One active session per user and skill type: on a later run, continue in the caller's existing HA session.
+            // One active session per skill type in a workspace: on a later run, continue in the workspace's existing HA session.
             sessionId = activeSessionId;
             reused = true;
 
-            // A PUT of an existing session returns it unchanged, with its state. While it still runs an earlier business case, wait
-            // for it to finish instead of invoking it.
+            // A PUT of an existing session returns it unchanged, with its state.
             DiscoveryServiceApi.DsResponse active = await DiscoveryServiceApi.SendAsync(
-                _logger, HttpMethod.Put, DiscoveryServiceApi.SessionUrl(baseUrl, sessionId), token, createBody, clientRequestId, "read active HA session", cancellationToken);
-            string? state = DiscoveryServiceApi.ReadValue(active.Body, "properties", "sessionState");
-            if (IsBusy(state))
-            {
-                _logger.LogInformation("AzureMigrate HA: active session {SessionId} is {State}; waiting for it to finish.", sessionId, state);
-                return new(SessionBusyStep, active.Status, sessionId, true, null, clientRequestId, $"Session '{sessionId}' is {state}.");
-            }
+                _logger, HttpMethod.Put, DiscoveryServiceApi.WorkspaceSessionUrl(baseUrl, workspaceId, sessionId), token, createBody,
+                clientRequestId, "read active HA session", cancellationToken);
+            state = DiscoveryServiceApi.ReadValue(active.Body, "sessionState");
+            stateStatus = active.Status;
         }
         else if (create.Status is not (>= 200 and < 300))
         {
-            return new("createSession", create.Status, sessionId, false, null, clientRequestId, create.Error);
+            return new("createSession", create.Status, sessionId, false, null, clientRequestId, create.Error, workspaceId);
+        }
+        else if (create.Status == (int)HttpStatusCode.OK)
+        {
+            // The session already existed (a repeated call); it may still run the earlier invocation.
+            reused = true;
+            state = DiscoveryServiceApi.ReadValue(create.Body, "sessionState");
+            stateStatus = create.Status;
+        }
+
+        if (IsBusy(state))
+        {
+            // While the session still runs an earlier business case, wait for it to finish instead of invoking it.
+            _logger.LogInformation("AzureMigrate HA: session {SessionId} is {State}; waiting for it to finish.", sessionId, state);
+            return new(SessionBusyStep, stateStatus, sessionId, true, null, clientRequestId, $"Session '{sessionId}' is {state}.", workspaceId);
         }
 
         DiscoveryServiceApi.DsResponse invoke = await DiscoveryServiceApi.SendAsync(
-            _logger, HttpMethod.Post, DiscoveryServiceApi.InvokeUrl(baseUrl, sessionId), token, "{}", clientRequestId, "invoke HA session", cancellationToken);
+            _logger, HttpMethod.Post, DiscoveryServiceApi.WorkspaceInvokeUrl(baseUrl, workspaceId, sessionId), token, "{}",
+            clientRequestId, "invoke HA session", cancellationToken);
         if (invoke.Status is not (>= 200 and < 300))
         {
-            return new("invokeSession", invoke.Status, sessionId, reused, null, clientRequestId, invoke.Error);
+            return new("invokeSession", invoke.Status, sessionId, reused, null, clientRequestId, invoke.Error, workspaceId);
         }
 
         string? operationId = DiscoveryServiceApi.ReadValue(invoke.Body, "operationId");
@@ -188,19 +214,46 @@ public sealed class HaSessionService(ILogger<HaSessionService> logger) : IHaSess
         if (!AssessmentValidation.IsValidInventorySasUri(uploadUrl))
         {
             return new("invokeSession", invoke.Status, sessionId, reused, operationId, clientRequestId,
-                "The Discovery Service did not return a valid upload URL for the HA session.");
+                "The Discovery Service did not return a valid upload URL for the HA session.", workspaceId);
         }
 
         (int? uploadStatus, string? uploadError) = await HaInputPackage.UploadAsync(
             s_storageHttp, uploadUrl!, HaInputPackage.Build(input), _logger, (delay, ct) => Task.Delay(delay, ct), cancellationToken);
         if (uploadError is not null)
         {
-            return new("uploadInput", uploadStatus, sessionId, reused, operationId, clientRequestId, uploadError);
+            return new("uploadInput", uploadStatus, sessionId, reused, operationId, clientRequestId, uploadError, workspaceId);
         }
 
         _logger.LogInformation(
-            "AzureMigrate HA: session {SessionId} (reused {Reused}) invoked and input uploaded (operation {OperationId}, request {RequestId}).",
-            sessionId, reused, operationId, clientRequestId);
-        return new(null, invoke.Status, sessionId, reused, operationId, clientRequestId, null);
+            "AzureMigrate HA: session {SessionId} in workspace {WorkspaceId} (reused {Reused}) invoked and input uploaded (operation {OperationId}, request {RequestId}).",
+            sessionId, workspaceId, reused, operationId, clientRequestId);
+        return new(null, invoke.Status, sessionId, reused, operationId, clientRequestId, null, workspaceId);
+    }
+
+    /// <summary>
+    /// Creates a workspace with a new generated ID for a business case whose inventory has no workspace. A 200 means the ID already
+    /// exists, and a deleted ID cannot be reused, so both pick another ID.
+    /// </summary>
+    private async Task<(string? WorkspaceId, HaSessionResult? Failure)> CreateWorkspaceAsync(
+        string baseUrl, string token, string clientRequestId, CancellationToken cancellationToken)
+    {
+        DiscoveryServiceApi.DsResponse? last = null;
+        for (int attempt = 0; attempt < MaxWorkspaceIdAttempts; attempt++)
+        {
+            string id = DiscoveryServiceApi.NewWorkspaceId(DateTimeOffset.UtcNow);
+            last = await DiscoveryServiceApi.SendAsync(
+                _logger, HttpMethod.Put, DiscoveryServiceApi.WorkspaceUrl(baseUrl, id), token, null, clientRequestId, "create workspace", cancellationToken);
+            if (last.Status == (int)HttpStatusCode.Created)
+            {
+                return (id, null);
+            }
+
+            if (last.Status != (int)HttpStatusCode.OK && !DiscoveryServiceApi.IsWorkspaceGone(last.Error))
+            {
+                break;
+            }
+        }
+
+        return (null, new("createWorkspace", last?.Status, null, false, null, clientRequestId, last?.Error));
     }
 }

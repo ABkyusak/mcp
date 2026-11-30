@@ -42,6 +42,9 @@ public sealed record BusinessCaseCommandResult(
     /// when it could be exported; else null.
     /// </summary>
     public string? Artifacts { get; init; }
+
+    /// <summary>Discovery Service workspace of the business case session, once known; else null.</summary>
+    public string? WorkspaceId { get; init; }
 }
 
 /// <summary>
@@ -53,6 +56,7 @@ public sealed record BusinessCaseNextStatusParameters(
     [property: JsonPropertyName("inventory-sas-uri")] string InventorySasUri,
     [property: JsonPropertyName("ds-session-id")] string? DsSessionId,
     [property: JsonPropertyName("ds-operation-id")] string? DsOperationId,
+    [property: JsonPropertyName("workspace-id")] string? WorkspaceId,
     [property: JsonPropertyName("network-cost-percentage")] double NetworkCostPercentage,
     [property: JsonPropertyName("iaas-labor-cost-percentage")] double IaasLaborCostPercentage,
     [property: JsonPropertyName("paas-labor-cost-percentage")] double PaasLaborCostPercentage,
@@ -62,8 +66,8 @@ public sealed record BusinessCaseNextStatusParameters(
 {
     internal static BusinessCaseNextStatusParameters Create(
         string? assessmentName, Guid asOperationId, string inventorySasUri, BusinessCaseHaSettings settings,
-        string? dsSessionId = null, string? dsOperationId = null) =>
-        new(assessmentName, asOperationId.ToString("D"), inventorySasUri, dsSessionId, dsOperationId,
+        string? dsSessionId = null, string? dsOperationId = null, string? workspaceId = null) =>
+        new(assessmentName, asOperationId.ToString("D"), inventorySasUri, dsSessionId, dsOperationId, workspaceId,
             settings.NetworkCostPercentage, settings.IaasLaborCostPercentage, settings.PaasLaborCostPercentage,
             settings.ManagementLaborCostPercentage, settings.InfrastructureGrowthRate, settings.MigrationCompletionByYear);
 

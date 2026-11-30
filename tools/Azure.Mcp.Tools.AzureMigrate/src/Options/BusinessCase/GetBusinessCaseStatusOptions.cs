@@ -23,6 +23,10 @@ public sealed class GetBusinessCaseStatusOptions : BusinessCaseHaSettingsOptions
     [Option(Description = "Required. Read-only SAS URL of the collector ZIP, from 'nextStatusParameters'.")]
     public string? InventorySasUri { get; set; }
 
+    /// <summary>Gets or sets the Discovery Service workspace of the HA skill run.</summary>
+    [Option(Description = "Optional. Workspace ID of the business case, from 'nextStatusParameters' once present.")]
+    public string? WorkspaceId { get; set; }
+
     /// <summary>Gets or sets the Discovery Service session id of the HA skill run.</summary>
     [Option(Description = "Optional. Session ID of the HA skill run, from 'nextStatusParameters' once present.")]
     public string? DsSessionId { get; set; }
